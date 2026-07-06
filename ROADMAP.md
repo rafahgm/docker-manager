@@ -1,0 +1,99 @@
+# Docker Manager — Roadmap
+
+App GUI para gerenciar Docker / Docker Compose com paridade de funcionalidades
+com o Docker Desktop. Multiplataforma: **Linux** (nativo e rootless) e **Windows**
+(conectando ao Docker no WSL via TCP).
+
+Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
+
+## Decisões iniciais
+- **Scaffolding:** remover o projeto Flutter existente e recomeçar com Tauri + Nuxt.
+- **Conexão Windows→WSL:** TCP simples (`tcp://localhost:2375`, sem TLS) no MVP.
+  Evoluir para socket relay (`npiperelay` + `socat`) numa fase posterior por segurança.
+- **Foco inicial:** gerenciamento de containers.
+
+## Arquitetura de base
+
+### Backend (Rust / Tauri core)
+- Docker Engine API via crate [`bollard`](https://crates.io/crates/bollard).
+- Camada de **conexão abstrata** que resolve o endpoint conforme o ambiente:
+  - Linux nativo: unix socket `/var/run/docker.sock`
+  - Linux rootless: `$XDG_RUNTIME_DIR/docker.sock` (ex.: `/run/user/1000/docker.sock`)
+  - Windows → WSL: TCP `tcp://localhost:2375`
+- **Tauri commands** como fronteira RPC; operações de longa duração (logs, stats,
+  events, exec) via streaming com `tauri::ipc::Channel` / eventos.
+
+### Frontend (Nuxt 3)
+- Modo SPA (`ssr: false`); assets servidos pelo Tauri (sem servidor Node em runtime).
+- Pinia para estado; composable `useDocker` encapsulando os `invoke()`.
+- UI: Nuxt UI ou shadcn-vue + Tailwind.
+
+> Prioridade na Fase 1: abstração de conexão limpa — rootless e WSL-via-TCP só
+> diferem no endpoint. O resto do app não deve saber onde o Docker está.
+
+---
+
+## Fases
+
+### Fase 0 — Fundação do projeto
+- **Pré-requisito: instalar Rust/Cargo** (não está instalado nesta máquina).
+- Remover scaffolding Flutter; iniciar Tauri 2 + Nuxt 3.
+- Nuxt como SPA, integrado a `tauri dev` / `tauri build`.
+- CI básico (build Windows + Linux).
+- ✅ Entregável: janela abre, frontend chama um comando Rust de teste (`ping`).
+
+### Fase 1 — Conexão e listagem de containers (MVP)
+- Módulo de conexão Rust com detecção/config de endpoint (socket nativo, rootless, TCP-WSL).
+- Tela de configuração de conexão + teste + versão do engine (`/version`, `/info`).
+- Listar containers (running + stopped): nome, imagem, status, portas, uptime.
+- Indicador de saúde da conexão (conectado/desconectado/reconexão).
+- ✅ Entregável: lista funcionando em Linux nativo, rootless e Windows→WSL.
+
+### Fase 2 — Ações de ciclo de vida do container
+- Start / Stop / Restart / Pause / Unpause / Kill / Remove.
+- Confirmações para ações destrutivas; erros claros.
+- Atualização reativa via Docker events (stream `/events`), não polling.
+- Busca/filtro e ordenação.
+- ✅ Entregável: gerenciamento completo de estado, lista atualiza sozinha.
+
+### Fase 3 — Detalhes, logs e terminal (exec)
+- Painel de detalhes: inspect (env, mounts, networks, portas, labels, restart policy).
+- Logs em streaming (follow, timestamps, busca, limpar, download).
+- Terminal interativo (exec) com xterm.js.
+- ✅ Entregável: paridade com logs/terminal do Docker Desktop.
+
+### Fase 4 — Métricas e monitoramento
+- Stats em tempo real (`/stats`): CPU %, memória, rede, disk I/O.
+- Sparklines na lista + gráficos detalhados no painel.
+- ✅ Entregável: dashboard de recursos por container.
+
+### Fase 5 — Imagens
+- Listar, pesquisar (Docker Hub), pull, remover, prune, histórico/camadas, tags.
+- Run container a partir de imagem (portas, volumes, env, network, restart policy).
+- ✅ Entregável: criar containers pela UI.
+
+### Fase 6 — Volumes e Networks
+- Volumes: listar, criar, inspecionar, remover, prune, ver containers usando.
+- Networks: listar, criar, inspecionar, conectar/desconectar, remover.
+
+### Fase 7 — Docker Compose
+- Detectar/abrir projetos `docker-compose.yml`.
+- Up / down / start / stop / restart por stack (label `com.docker.compose.project`).
+- Logs agregados; status por serviço.
+- ✅ Entregável: gerenciamento de stacks Compose.
+
+### Fase 8 — Polimento e paridade final
+- Multi-contexto / múltiplas conexões (trocar entre WSL, remoto, rootless).
+- Tema claro/escuro, persistência de config, atalhos de teclado.
+- Prune global / limpeza de disco.
+- Notificações, tray icon, auto-update.
+- Reconexão automática e tratamento robusto de erros.
+
+---
+
+## Riscos / atenção
+1. **WSL TCP sem TLS** expõe o daemon sem autenticação — documentar o aviso e
+   migrar para socket relay (`npiperelay` + `socat`) no futuro.
+2. **Rootless** tem limitações (rede/portas privilegiadas) — UI deve degradar bem.
+3. **Streaming** (logs/stats/exec) é o ponto técnico mais delicado no bridge
+   Rust↔Nuxt; prototipar com cuidado na Fase 3.
