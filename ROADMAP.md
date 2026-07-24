@@ -8,8 +8,10 @@ Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
 
 ## Decisões iniciais
 - **Scaffolding:** remover o projeto Flutter existente e recomeçar com Tauri + Nuxt.
-- **Conexão Windows→WSL:** TCP simples (`tcp://localhost:2375`, sem TLS) no MVP.
-  Evoluir para socket relay (`npiperelay` + `socat`) numa fase posterior por segurança.
+- **Conexão Windows→WSL:** TCP simples (`tcp://localhost:2375`, sem TLS) no MVP,
+  **habilitado pelo usuário** (Docker Desktop ou `dockerd -H`); o app instrui como
+  fazer, sem alterar o WSL. Evoluir para socket relay (`npiperelay` + `socat`) numa
+  fase posterior por segurança.
 - **Foco inicial:** gerenciamento de containers.
 
 ## Arquitetura de base
@@ -26,7 +28,7 @@ Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
 ### Frontend (Nuxt 3)
 - Modo SPA (`ssr: false`); assets servidos pelo Tauri (sem servidor Node em runtime).
 - Pinia para estado; composable `useDocker` encapsulando os `invoke()`.
-- UI: Nuxt UI ou shadcn-vue + Tailwind.
+- UI: **@nuxt/ui v4** (Tailwind v4); ícones lucide com bundle local.
 
 > Prioridade na Fase 1: abstração de conexão limpa — rootless e WSL-via-TCP só
 > diferem no endpoint. O resto do app não deve saber onde o Docker está.
@@ -92,8 +94,9 @@ Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
 ---
 
 ## Riscos / atenção
-1. **WSL TCP sem TLS** expõe o daemon sem autenticação — documentar o aviso e
-   migrar para socket relay (`npiperelay` + `socat`) no futuro.
+1. **WSL TCP sem TLS** expõe o daemon sem autenticação — o usuário habilita
+   manualmente (a UI avisa); migrar para socket relay (`npiperelay` + `socat`) no
+   futuro. A automação via `socat` no WSL foi tentada e removida por ser frágil.
 2. **Rootless** tem limitações (rede/portas privilegiadas) — UI deve degradar bem.
 3. **Streaming** (logs/stats/exec) é o ponto técnico mais delicado no bridge
    Rust↔Nuxt; prototipar com cuidado na Fase 3.

@@ -14,6 +14,8 @@ antes de implementar features** — o foco atual é o gerenciamento de container
 ## Stack
 
 - **Frontend:** Nuxt 4 (Vue 3) rodando como SPA (`ssr: false`), servido pelo Tauri.
+  UI com **@nuxt/ui v4** (Tailwind v4); ícones **lucide** via `@iconify-json/lucide`
+  (bundle local, sem rede — importante no app desktop).
 - **Backend/desktop:** Tauri 2 (Rust). Comunicação com o Docker via crate `bollard`
   (Docker Engine API). *Ainda não inicializado — ver "Status atual".*
 - **Gerenciador de pacotes:** **pnpm** (há `pnpm-lock.yaml` e `pnpm-workspace.yaml`).
@@ -50,7 +52,9 @@ ROADMAP.md      # plano de fases do projeto
   ambiente e o resto do app não precisa saber onde o daemon está:
   - Linux nativo: unix socket `/var/run/docker.sock`
   - Linux rootless: `$XDG_RUNTIME_DIR/docker.sock` (ex.: `/run/user/1000/docker.sock`)
-  - Windows → WSL: TCP `tcp://localhost:2375` (sem TLS no MVP — ver riscos no ROADMAP)
+  - Windows → WSL: TCP `tcp://localhost:2375` (sem TLS no MVP — ver riscos no ROADMAP).
+    A exposição TCP é **configurada pelo próprio usuário** (Docker Desktop ou
+    `dockerd -H`); o app apenas conecta e instrui como habilitar.
 - **Fronteira Rust↔Nuxt:** Tauri commands (`invoke`) para RPC; operações de longa
   duração (logs, stats, events, exec) via streaming (`tauri::ipc::Channel` / eventos),
   não polling.
@@ -59,19 +63,53 @@ ROADMAP.md      # plano de fases do projeto
 - **Frontend:** Nuxt em SPA; Pinia para estado; composable `useDocker` encapsulando
   os `invoke()`.
 
-## Status atual (Fase 0 — em andamento)
+## Status atual
 
-- [x] Scaffold Nuxt 4 (minimal) com pnpm
-- [x] Renomear `package.json` para `docker-manager`
-- [x] Inicializar Tauri 2 (`src-tauri/`) com `beforeDevCommand: pnpm dev`,
-      `devUrl: http://localhost:3000`, `frontendDist: ../.output/public`,
-      identifier `com.dockermanager.app`
-- [x] Ajustar `nuxt.config.ts` para Tauri (`ssr: false`, `devServer.host`, envPrefix)
-- [x] Comando de teste `ping` Rust↔frontend (`ping` em `src-tauri/src/lib.rs`,
-      botão em `app/app.vue` via `invoke`)
-- [x] `cargo check` da crate Rust passando (comando `ping` compila)
+### Fase 0 — fundação (concluída, exceto validação visual + CI)
+- [x] Scaffold Nuxt 4 (minimal) com pnpm; pacote `docker-manager`
+- [x] Tauri 2 (`src-tauri/`): `beforeDevCommand: pnpm dev`, `devUrl: http://localhost:3000`,
+      `frontendDist: ../.output/public`, identifier `com.dockermanager.app`
+- [x] `nuxt.config.ts` ajustado para Tauri (`ssr: false`, `devServer.host`, envPrefix)
+- [x] Comando `ping` Rust↔frontend; `cargo check` passando
 - [ ] Validar `pnpm tauri dev` abrindo a janela (requer ambiente gráfico)
 - [ ] CI de build (Windows + Linux)
+
+### Fase 1 — conexão + listagem de containers (em andamento)
+- [x] Módulo `src-tauri/src/docker.rs`: resolução de endpoint (nativo/rootless/WSL-TCP)
+      via `bollard`, `AppState` com o endpoint atual
+- [x] Comandos: `get_endpoint`, `set_endpoint`, `test_connection` (versão do engine),
+      `list_containers`
+- [x] Composable `app/composables/useDocker.ts` + UI de conexão e tabela de containers
+      em `app/app.vue`; `cargo check` passando (bollard 0.18)
+- [x] UI migrada para **@nuxt/ui v4** (`UApp`, `UCard`, `UButton`, `UInput`, `UTable`,
+      `UBadge`, `UAlert`, `UCollapsible`). CSS em `app/assets/css/main.css`
+      (`@import "tailwindcss"; @import "@nuxt/ui";`); módulo em `nuxt.config.ts`.
+      `pnpm generate` passando.
+- [x] Conexão Windows→WSL via TCP configurada pelo usuário. A UI traz instruções
+      (Docker Desktop / `dockerd -H`); o app não altera mais o WSL. Ver "Conexão
+      Windows→WSL" abaixo.
+- [ ] Validar contra um daemon Docker real (nativo, rootless e Windows→WSL)
+- [ ] Atualização reativa via Docker events (fica melhor na Fase 2)
+
+## Conexão Windows→WSL (TCP)
+
+No Windows o app conecta ao Docker do WSL por TCP em `tcp://localhost:2375`. A
+exposição TCP é **responsabilidade do usuário** — o app apenas conecta e mostra
+como habilitar (painel de instruções em `app/app.vue`):
+
+- **Docker Desktop:** Settings → General → "Expose daemon on tcp://localhost:2375
+  without TLS" → Apply & Restart.
+- **Docker Engine no WSL (sem Desktop):** drop-in systemd em
+  `/etc/systemd/system/docker.service.d/override.conf` adicionando
+  `-H tcp://127.0.0.1:2375` ao `ExecStart`, seguido de `daemon-reload` + restart.
+
+> Histórico: uma versão anterior automatizava isso com um relay `socat`
+> (`src-tauri/src/wsl.rs`, comandos `wsl_*`, dependência `base64`). Foi **removida**
+> por ser frágil e por rodar comandos privilegiados no WSL; a abordagem atual só
+> instrui o usuário.
+
+**Trade-off:** TCP sem TLS não tem autenticação — qualquer processo local alcança o
+Docker. A UI avisa e recomenda `127.0.0.1` em vez de `0.0.0.0`.
 
 ## Convenções
 

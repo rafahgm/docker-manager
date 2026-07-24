@@ -11,6 +11,8 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@iconify-json/lucide": "^1.2.118",
+    "@nuxt/ui": "^4.10.0",
     "@tauri-apps/api": "^2.11.1",
     "nuxt": "^4.4.8",
     "vue": "^3.5.38",
