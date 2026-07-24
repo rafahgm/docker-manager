@@ -10,15 +10,25 @@
 //! - Linux    -> rootless socket `$XDG_RUNTIME_DIR/docker.sock` if present,
 //!               otherwise `/var/run/docker.sock`.
 
-use bollard::container::ListContainersOptions;
+use bollard::container::{
+    KillContainerOptions, ListContainersOptions, RemoveContainerOptions, StartContainerOptions,
+};
 use bollard::models::PortTypeEnum;
+use bollard::system::EventsOptions;
 use bollard::Docker;
+use futures_util::StreamExt;
 use serde::Serialize;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::Emitter;
 
 /// App-wide state holding the currently selected Docker endpoint.
 pub struct AppState {
     pub endpoint: Mutex<String>,
+    /// Bumped every time a new events watcher starts, so stale watchers (e.g. from
+    /// a previous endpoint) can notice they were superseded and stop.
+    pub generation: Arc<AtomicU64>,
 }
 
 /// Best-effort default endpoint for the current platform.
@@ -190,4 +200,111 @@ pub async fn list_containers(
         .collect();
 
     Ok(out)
+}
+
+/// Non-destructive lifecycle actions on a container. Destructive removal lives in
+/// `remove_container` (which takes an explicit `force` flag).
+#[tauri::command]
+pub async fn container_action(
+    id: String,
+    action: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let endpoint = current_endpoint(&state);
+    let docker = connect(&endpoint).await?;
+
+    match action.as_str() {
+        "start" => docker
+            .start_container(&id, None::<StartContainerOptions<String>>)
+            .await
+            .map_err(|e| e.to_string())?,
+        "stop" => docker.stop_container(&id, None).await.map_err(|e| e.to_string())?,
+        "restart" => docker
+            .restart_container(&id, None)
+            .await
+            .map_err(|e| e.to_string())?,
+        "pause" => docker.pause_container(&id).await.map_err(|e| e.to_string())?,
+        "unpause" => docker.unpause_container(&id).await.map_err(|e| e.to_string())?,
+        "kill" => docker
+            .kill_container(&id, None::<KillContainerOptions<String>>)
+            .await
+            .map_err(|e| e.to_string())?,
+        other => return Err(format!("ação desconhecida: {other}")),
+    }
+
+    Ok(())
+}
+
+/// Remove a container. `force` kills it first if running (Docker `-f`).
+#[tauri::command]
+pub async fn remove_container(
+    id: String,
+    force: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let endpoint = current_endpoint(&state);
+    let docker = connect(&endpoint).await?;
+
+    let options = RemoveContainerOptions {
+        force,
+        v: false,
+        link: false,
+    };
+    docker
+        .remove_container(&id, Some(options))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+/// A container lifecycle event forwarded to the frontend (`docker-event`).
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerEvent {
+    pub action: String,
+    pub id: String,
+}
+
+/// Subscribe to the daemon's container event stream and emit a `docker-event`
+/// to the frontend for each one, so the UI can refresh reactively instead of
+/// polling. Calling this again (e.g. after switching endpoints) supersedes the
+/// previous watcher via the generation counter.
+#[tauri::command]
+pub async fn watch_events(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let endpoint = current_endpoint(&state);
+    let docker = connect(&endpoint).await?;
+
+    let generation = state.generation.clone();
+    let my_gen = generation.fetch_add(1, Ordering::SeqCst) + 1;
+
+    tauri::async_runtime::spawn(async move {
+        let mut filters = HashMap::new();
+        filters.insert("type".to_string(), vec!["container".to_string()]);
+        let opts = EventsOptions::<String> {
+            since: None,
+            until: None,
+            filters,
+        };
+
+        let mut stream = docker.events(Some(opts));
+        while let Some(item) = stream.next().await {
+            // A newer watcher took over — stop this one.
+            if generation.load(Ordering::SeqCst) != my_gen {
+                break;
+            }
+            if let Ok(ev) = item {
+                let event = DockerEvent {
+                    action: ev.action.unwrap_or_default(),
+                    id: ev.actor.and_then(|a| a.id).unwrap_or_default(),
+                };
+                let _ = app.emit("docker-event", event);
+            }
+        }
+    });
+
+    Ok(())
 }

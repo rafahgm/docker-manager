@@ -51,11 +51,11 @@ Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
 - Indicador de saúde da conexão (conectado/desconectado/reconexão).
 - ✅ Entregável: lista funcionando em Linux nativo, rootless e Windows→WSL.
 
-### Fase 2 — Ações de ciclo de vida do container
-- Start / Stop / Restart / Pause / Unpause / Kill / Remove.
-- Confirmações para ações destrutivas; erros claros.
-- Atualização reativa via Docker events (stream `/events`), não polling.
-- Busca/filtro e ordenação.
+### Fase 2 — Ações de ciclo de vida do container ✅ (implementada; falta validar em daemon real)
+- [x] Start / Stop / Restart / Pause / Unpause / Kill / Remove.
+- [x] Confirmações para ações destrutivas (kill/remove); erros claros via toasts.
+- [x] Atualização reativa via Docker events (stream `/events`), não polling.
+- [x] Busca/filtro (nome/imagem, estado) e ordenação por coluna.
 - ✅ Entregável: gerenciamento completo de estado, lista atualiza sozinha.
 
 ### Fase 3 — Detalhes, logs e terminal (exec)

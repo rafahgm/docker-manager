@@ -9,6 +9,8 @@ export interface EngineInfo {
   kernelVersion: string
 }
 
+export type ContainerAction = 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'kill'
+
 export interface ContainerInfo {
   id: string
   name: string
@@ -29,5 +31,10 @@ export function useDocker() {
     setEndpoint: (endpoint: string) => invoke<void>('set_endpoint', { endpoint }),
     testConnection: () => invoke<EngineInfo>('test_connection'),
     listContainers: () => invoke<ContainerInfo[]>('list_containers'),
+    containerAction: (id: string, action: ContainerAction) =>
+      invoke<void>('container_action', { id, action }),
+    removeContainer: (id: string, force: boolean) =>
+      invoke<void>('remove_container', { id, force }),
+    watchEvents: () => invoke<void>('watch_events'),
   }
 }

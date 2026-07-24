@@ -14,6 +14,7 @@ pub fn run() {
   tauri::Builder::default()
     .manage(AppState {
       endpoint: Mutex::new(docker::default_endpoint()),
+      generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
     })
     .invoke_handler(tauri::generate_handler![
       ping,
@@ -21,6 +22,9 @@ pub fn run() {
       docker::set_endpoint,
       docker::test_connection,
       docker::list_containers,
+      docker::container_action,
+      docker::remove_container,
+      docker::watch_events,
     ])
     .setup(|app| {
       if cfg!(debug_assertions) {

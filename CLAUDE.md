@@ -74,7 +74,7 @@ ROADMAP.md      # plano de fases do projeto
 - [ ] Validar `pnpm tauri dev` abrindo a janela (requer ambiente gráfico)
 - [ ] CI de build (Windows + Linux)
 
-### Fase 1 — conexão + listagem de containers (em andamento)
+### Fase 1 — conexão + listagem de containers (concluída, exceto validação real)
 - [x] Módulo `src-tauri/src/docker.rs`: resolução de endpoint (nativo/rootless/WSL-TCP)
       via `bollard`, `AppState` com o endpoint atual
 - [x] Comandos: `get_endpoint`, `set_endpoint`, `test_connection` (versão do engine),
@@ -89,7 +89,18 @@ ROADMAP.md      # plano de fases do projeto
       (Docker Desktop / `dockerd -H`); o app não altera mais o WSL. Ver "Conexão
       Windows→WSL" abaixo.
 - [ ] Validar contra um daemon Docker real (nativo, rootless e Windows→WSL)
-- [ ] Atualização reativa via Docker events (fica melhor na Fase 2)
+
+### Fase 2 — ações de ciclo de vida do container (em andamento)
+- [x] Comandos Rust: `container_action` (start/stop/restart/pause/unpause/kill) e
+      `remove_container(force)` em `src-tauri/src/docker.rs`
+- [x] UI: menu de ações por linha (`UDropdownMenu`, contextual ao estado), toasts de
+      resultado (`useToast`) e modal de confirmação (`UModal`) para kill/remove
+- [x] Atualização reativa via Docker events: `watch_events` faz stream de `/events`
+      (filtro `type=container`) e emite `docker-event`; o frontend escuta via
+      `@tauri-apps/api/event` e faz refresh com debounce. Watchers antigos são
+      superados por um contador de geração (`AppState.generation`)
+- [x] Busca (nome/imagem), filtro por estado e ordenação por coluna na tabela
+- [ ] Validar contra um daemon Docker real
 
 ## Conexão Windows→WSL (TCP)
 
