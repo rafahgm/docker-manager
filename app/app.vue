@@ -140,6 +140,18 @@ function stateColor(state: string): 'success' | 'warning' | 'neutral' {
   return 'neutral'
 }
 
+// Navegação entre containers e imagens.
+const activeTab = ref('containers')
+
+async function onImageRan() {
+  activeTab.value = 'containers'
+  await refresh()
+}
+const tabs = [
+  { label: 'Containers', icon: 'i-lucide-box', slot: 'containers' as const },
+  { label: 'Imagens', icon: 'i-lucide-layers', slot: 'images' as const },
+]
+
 // --- Busca, filtro e ordenação ---
 
 const search = ref('')
@@ -513,7 +525,9 @@ ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:237
         :description="`API ${engine.apiVersion} · ${engine.os}/${engine.arch}`"
       />
 
-      <UCard v-if="engine">
+      <UTabs v-if="engine" v-model="activeTab" :items="tabs" variant="link" class="w-full">
+        <template #containers>
+      <UCard>
         <div class="flex gap-2 mb-3 flex-wrap">
           <UInput
             v-model="search"
@@ -578,6 +592,11 @@ ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:237
           </template>
         </UTable>
       </UCard>
+        </template>
+        <template #images>
+          <AppImages @ran="onImageRan" />
+        </template>
+      </UTabs>
     </div>
 
     <UModal v-model:open="confirmOpen" :title="pending?.label">

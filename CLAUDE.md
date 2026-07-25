@@ -126,7 +126,19 @@ ROADMAP.md      # plano de fases do projeto
       quando o conjunto de containers running muda
 - [x] Sparklines de CPU e memória na tabela (`app/components/Sparkline.vue`, SVG)
 - [x] Cards de recursos no painel de detalhes (CPU, memória, rede/s, disco I/O/s)
-- [ ] Validar contra um daemon Docker real
+- [x] Validado contra um daemon Docker real
+
+### Fase 5 — imagens (concluída)
+- [x] Comandos Rust: `list_images`, `remove_image(force)`, `prune_images(danglingOnly)`,
+      `pull_image` (progresso via `Channel`), `search_images` (Docker Hub),
+      `image_history`, `tag_image`, `run_container` (create + start)
+- [x] Navegação por abas (`UTabs`) em `app.vue`: Containers / Imagens
+- [x] `app/components/AppImages.vue`: tabela de imagens, remover (com force) e prune;
+      pull com busca no Hub e progresso; histórico de camadas (`USlideover`); tag
+- [x] Run container a partir de imagem (`USlideover` com portas/volumes/env/network/
+      restart); emite `ran` → `app.vue` troca pra aba Containers e faz refresh
+- [x] Util compartilhado `app/utils/format.ts` (`formatBytes`, `shortId`)
+- [x] Validado contra um daemon Docker real
 
 ## Conexão Windows→WSL (TCP)
 

@@ -69,9 +69,9 @@ Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
 - [x] Sparklines na lista + cards de recursos no painel.
 - ✅ Entregável: dashboard de recursos por container.
 
-### Fase 5 — Imagens
-- Listar, pesquisar (Docker Hub), pull, remover, prune, histórico/camadas, tags.
-- Run container a partir de imagem (portas, volumes, env, network, restart policy).
+### Fase 5 — Imagens ✅ (validada em daemon real)
+- [x] Listar, pesquisar (Docker Hub), pull, remover, prune, histórico/camadas, tags.
+- [x] Run container a partir de imagem (portas, volumes, env, network, restart policy).
 - ✅ Entregável: criar containers pela UI.
 
 ### Fase 6 — Volumes e Networks

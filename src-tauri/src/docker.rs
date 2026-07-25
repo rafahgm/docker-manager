@@ -11,15 +11,20 @@
 //!               otherwise `/var/run/docker.sock`.
 
 use bollard::container::{
-    InspectContainerOptions, KillContainerOptions, ListContainersOptions, LogOutput, LogsOptions,
-    MemoryStatsStats, RemoveContainerOptions, StartContainerOptions, Stats, StatsOptions,
+    Config, CreateContainerOptions, InspectContainerOptions, KillContainerOptions,
+    ListContainersOptions, LogOutput, LogsOptions, MemoryStatsStats, RemoveContainerOptions,
+    StartContainerOptions, Stats, StatsOptions,
 };
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecResults};
-use bollard::models::PortTypeEnum;
+use bollard::image::{
+    CreateImageOptions, ListImagesOptions, PruneImagesOptions, RemoveImageOptions,
+    SearchImagesOptions, TagImageOptions,
+};
+use bollard::models::{HostConfig, PortBinding, PortTypeEnum, RestartPolicy, RestartPolicyNameEnum};
 use bollard::system::EventsOptions;
 use bollard::Docker;
 use futures_util::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -222,6 +227,309 @@ pub async fn list_containers(
         .collect();
 
     Ok(out)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageInfo {
+    pub id: String,
+    pub repo_tags: Vec<String>,
+    pub size: i64,
+    pub created: i64,
+    pub containers: i64,
+}
+
+/// List local images (top-level, non-intermediate).
+#[tauri::command]
+pub async fn list_images(state: tauri::State<'_, AppState>) -> Result<Vec<ImageInfo>, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let opts = ListImagesOptions::<String> {
+        all: false,
+        ..Default::default()
+    };
+    let images = docker.list_images(Some(opts)).await.map_err(|e| e.to_string())?;
+
+    Ok(images
+        .into_iter()
+        .map(|i| ImageInfo {
+            id: i.id,
+            repo_tags: i.repo_tags,
+            size: i.size,
+            created: i.created,
+            containers: i.containers,
+        })
+        .collect())
+}
+
+/// Remove an image. `force` removes it even if tagged/in use by stopped containers.
+#[tauri::command]
+pub async fn remove_image(
+    id: String,
+    force: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    docker
+        .remove_image(&id, Some(RemoveImageOptions { force, noprune: false }), None)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneResult {
+    pub deleted: u64,
+    pub space_reclaimed: i64,
+}
+
+/// Prune unused images. When `dangling_only` is false, removes all unused images
+/// (Docker's `-a`), not just dangling ones.
+#[tauri::command]
+pub async fn prune_images(
+    dangling_only: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<PruneResult, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let mut filters = HashMap::new();
+    if !dangling_only {
+        filters.insert("dangling".to_string(), vec!["false".to_string()]);
+    }
+    let res = docker
+        .prune_images(Some(PruneImagesOptions { filters }))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(PruneResult {
+        deleted: res.images_deleted.map(|v| v.len() as u64).unwrap_or(0),
+        space_reclaimed: res.space_reclaimed.unwrap_or(0),
+    })
+}
+
+/// One progress frame while pulling an image, forwarded over a Tauri channel.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PullProgress {
+    pub status: String,
+    pub id: String,
+    pub progress: String,
+}
+
+/// Pull `image:tag` from its registry, streaming progress frames to `on_progress`.
+#[tauri::command]
+pub async fn pull_image(
+    image: String,
+    tag: String,
+    on_progress: Channel<PullProgress>,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let opts = CreateImageOptions {
+        from_image: image,
+        tag: if tag.is_empty() { "latest".to_string() } else { tag },
+        ..Default::default()
+    };
+
+    let mut stream = docker.create_image(Some(opts), None, None);
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(info) => {
+                let _ = on_progress.send(PullProgress {
+                    status: info.status.unwrap_or_default(),
+                    id: info.id.unwrap_or_default(),
+                    progress: info.progress.unwrap_or_default(),
+                });
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageSearchResult {
+    pub name: String,
+    pub description: String,
+    pub stars: i64,
+    pub official: bool,
+}
+
+/// Search Docker Hub for images matching `term`.
+#[tauri::command]
+pub async fn search_images(
+    term: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<ImageSearchResult>, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let opts = SearchImagesOptions {
+        term,
+        limit: Some(25),
+        ..Default::default()
+    };
+    let results = docker.search_images(opts).await.map_err(|e| e.to_string())?;
+
+    Ok(results
+        .into_iter()
+        .map(|r| ImageSearchResult {
+            name: r.name.unwrap_or_default(),
+            description: r.description.unwrap_or_default(),
+            stars: r.star_count.unwrap_or(0),
+            official: r.is_official.unwrap_or(false),
+        })
+        .collect())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryLayer {
+    pub id: String,
+    pub created: i64,
+    pub created_by: String,
+    pub size: i64,
+    pub comment: String,
+    pub tags: Vec<String>,
+}
+
+/// Image layer history (like `docker history`).
+#[tauri::command]
+pub async fn image_history(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<HistoryLayer>, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let hist = docker.image_history(&id).await.map_err(|e| e.to_string())?;
+
+    Ok(hist
+        .into_iter()
+        .map(|h| HistoryLayer {
+            id: h.id,
+            created: h.created,
+            created_by: h.created_by,
+            size: h.size,
+            comment: h.comment,
+            tags: h.tags,
+        })
+        .collect())
+}
+
+/// Add a `repo:tag` to an existing image.
+#[tauri::command]
+pub async fn tag_image(
+    id: String,
+    repo: String,
+    tag: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    docker
+        .tag_image(&id, Some(TagImageOptions { repo, tag }))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortMapping {
+    pub host: String,
+    pub container: String,
+    pub proto: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeMapping {
+    pub host: String,
+    pub container: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunConfig {
+    pub image: String,
+    pub name: Option<String>,
+    pub ports: Vec<PortMapping>,
+    pub env: Vec<String>,
+    pub volumes: Vec<VolumeMapping>,
+    pub network: Option<String>,
+    pub restart_policy: String,
+}
+
+/// Create a container from an image with the given config and start it. Returns
+/// the new container id.
+#[tauri::command]
+pub async fn run_container(
+    config: RunConfig,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+
+    let mut exposed: HashMap<String, HashMap<(), ()>> = HashMap::new();
+    let mut port_bindings: HashMap<String, Option<Vec<PortBinding>>> = HashMap::new();
+    for p in &config.ports {
+        let key = format!("{}/{}", p.container, p.proto);
+        exposed.insert(key.clone(), HashMap::new());
+        port_bindings.insert(
+            key,
+            Some(vec![PortBinding {
+                host_ip: None,
+                host_port: Some(p.host.clone()),
+            }]),
+        );
+    }
+
+    let binds: Vec<String> = config
+        .volumes
+        .iter()
+        .map(|v| format!("{}:{}", v.host, v.container))
+        .collect();
+
+    let restart_name = match config.restart_policy.as_str() {
+        "always" => RestartPolicyNameEnum::ALWAYS,
+        "unless-stopped" => RestartPolicyNameEnum::UNLESS_STOPPED,
+        "on-failure" => RestartPolicyNameEnum::ON_FAILURE,
+        _ => RestartPolicyNameEnum::NO,
+    };
+
+    let host_config = HostConfig {
+        port_bindings: (!port_bindings.is_empty()).then_some(port_bindings),
+        binds: (!binds.is_empty()).then_some(binds),
+        network_mode: config.network.filter(|n| !n.is_empty()),
+        restart_policy: Some(RestartPolicy {
+            name: Some(restart_name),
+            maximum_retry_count: None,
+        }),
+        ..Default::default()
+    };
+
+    let container_config = Config {
+        image: Some(config.image.clone()),
+        env: (!config.env.is_empty()).then_some(config.env.clone()),
+        exposed_ports: (!exposed.is_empty()).then_some(exposed),
+        host_config: Some(host_config),
+        ..Default::default()
+    };
+
+    let options = config
+        .name
+        .filter(|n| !n.is_empty())
+        .map(|name| CreateContainerOptions {
+            name,
+            platform: None,
+        });
+
+    let created = docker
+        .create_container(options, container_config)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    docker
+        .start_container(&created.id, None::<StartContainerOptions<String>>)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(created.id)
 }
 
 /// Non-destructive lifecycle actions on a container. Destructive removal lives in

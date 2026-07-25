@@ -11,6 +11,62 @@ export interface EngineInfo {
 
 export type ContainerAction = 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'kill'
 
+export interface ImageInfo {
+  id: string
+  repoTags: string[]
+  size: number
+  created: number
+  containers: number
+}
+
+export interface PruneResult {
+  deleted: number
+  spaceReclaimed: number
+}
+
+export interface PullProgress {
+  status: string
+  id: string
+  progress: string
+}
+
+export interface ImageSearchResult {
+  name: string
+  description: string
+  stars: number
+  official: boolean
+}
+
+export interface HistoryLayer {
+  id: string
+  created: number
+  createdBy: string
+  size: number
+  comment: string
+  tags: string[]
+}
+
+export interface PortMapping {
+  host: string
+  container: string
+  proto: string
+}
+
+export interface VolumeMapping {
+  host: string
+  container: string
+}
+
+export interface RunConfig {
+  image: string
+  name: string | null
+  ports: PortMapping[]
+  env: string[]
+  volumes: VolumeMapping[]
+  network: string | null
+  restartPolicy: string
+}
+
 export interface LogChunk {
   stream: 'stdout' | 'stderr' | 'stdin'
   text: string
@@ -113,5 +169,19 @@ export function useDocker() {
     terminalClose: (session: number) => invoke<void>('terminal_close', { session }),
     watchEvents: () => invoke<void>('watch_events'),
     watchStats: (ids: string[]) => invoke<void>('watch_stats', { ids }),
+    listImages: () => invoke<ImageInfo[]>('list_images'),
+    removeImage: (id: string, force: boolean) => invoke<void>('remove_image', { id, force }),
+    pruneImages: (danglingOnly: boolean) =>
+      invoke<PruneResult>('prune_images', { danglingOnly }),
+    pullImage: (image: string, tag: string, onProgress: (p: PullProgress) => void) => {
+      const channel = new Channel<PullProgress>()
+      channel.onmessage = onProgress
+      return invoke<void>('pull_image', { image, tag, onProgress: channel })
+    },
+    searchImages: (term: string) => invoke<ImageSearchResult[]>('search_images', { term }),
+    imageHistory: (id: string) => invoke<HistoryLayer[]>('image_history', { id }),
+    tagImage: (id: string, repo: string, tag: string) =>
+      invoke<void>('tag_image', { id, repo, tag }),
+    runContainer: (config: RunConfig) => invoke<string>('run_container', { config }),
   }
 }
