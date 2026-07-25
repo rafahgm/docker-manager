@@ -164,6 +164,19 @@ ROADMAP.md      # plano de fases do projeto
 - [x] UI `app/components/AppStacks.vue` + aba Compose; viewer de logs agregados
 - [x] Validado contra um daemon Docker real
 
+### Fase 8 — polimento e paridade final (em andamento)
+- [x] Tema claro/escuro (`useColorMode`) com botão no cabeçalho
+- [x] Multi-contexto: conexões salvas (nome + endpoint) em `localStorage`
+      (`dm.connections`/`dm.endpoint`), seletor + salvar/remover no `app.vue`
+- [x] Prune global / limpeza de disco: `system_df` (uso por tipo) e `prune_system`
+      (containers/imagens/networks + volumes opcional); modal no cabeçalho
+- [x] Reconexão automática: health check a cada 5s (`checkHealth`), estado
+      `connected|reconnecting|disconnected` com alerta; ao recuperar, refaz refresh +
+      watchers
+- [ ] Tray icon + notificações + auto-update (plugins Tauri)
+- [ ] Atalhos de teclado
+- [ ] Validar contra um daemon Docker real
+
 ## Conexão Windows→WSL (TCP)
 
 No Windows o app conecta ao Docker do WSL por TCP em `tcp://localhost:2375`. A

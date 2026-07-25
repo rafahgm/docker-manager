@@ -85,12 +85,13 @@ Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
 - ✅ Entregável: gerenciamento de stacks Compose.
   - Nota: up/down exigem a CLI do Docker (plugin compose) no PATH.
 
-### Fase 8 — Polimento e paridade final
-- Multi-contexto / múltiplas conexões (trocar entre WSL, remoto, rootless).
-- Tema claro/escuro, persistência de config, atalhos de teclado.
-- Prune global / limpeza de disco.
-- Notificações, tray icon, auto-update.
-- Reconexão automática e tratamento robusto de erros.
+### Fase 8 — Polimento e paridade final (em andamento)
+- [x] Multi-contexto / múltiplas conexões (trocar entre WSL, remoto, rootless).
+- [x] Tema claro/escuro, persistência de config (conexões + endpoint em localStorage).
+- [ ] Atalhos de teclado.
+- [x] Prune global / limpeza de disco.
+- [ ] Notificações, tray icon, auto-update.
+- [x] Reconexão automática e tratamento robusto de erros.
 
 ---
 

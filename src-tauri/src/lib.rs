@@ -54,6 +54,8 @@ pub fn run() {
       docker::compose_down,
       docker::stream_stack_logs,
       docker::stop_stack_logs,
+      docker::system_df,
+      docker::prune_system,
       docker::container_action,
       docker::remove_container,
       docker::inspect_container,

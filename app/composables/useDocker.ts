@@ -24,6 +24,16 @@ export interface PruneResult {
   spaceReclaimed: number
 }
 
+export interface DiskUsage {
+  imagesSize: number
+  imagesCount: number
+  containersSize: number
+  containersCount: number
+  volumesSize: number
+  volumesCount: number
+  buildCacheSize: number
+}
+
 export interface PullProgress {
   status: string
   id: string
@@ -263,5 +273,7 @@ export function useDocker() {
       return invoke<void>('stream_stack_logs', { project, onLog: channel })
     },
     stopStackLogs: () => invoke<void>('stop_stack_logs'),
+    systemDf: () => invoke<DiskUsage>('system_df'),
+    pruneSystem: (volumes: boolean) => invoke<PruneResult>('prune_system', { volumes }),
   }
 }

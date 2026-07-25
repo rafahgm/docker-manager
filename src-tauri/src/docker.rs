@@ -16,10 +16,13 @@ use bollard::container::{
     StartContainerOptions, Stats, StatsOptions,
 };
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecResults};
+use bollard::container::PruneContainersOptions;
 use bollard::image::{
     CreateImageOptions, ListImagesOptions, PruneImagesOptions, RemoveImageOptions,
     SearchImagesOptions, TagImageOptions,
 };
+use bollard::network::PruneNetworksOptions;
+use bollard::volume::PruneVolumesOptions;
 use bollard::models::{
     EndpointSettings, HostConfig, PortBinding, PortTypeEnum, RestartPolicy, RestartPolicyNameEnum,
 };
@@ -1097,6 +1100,91 @@ pub async fn compose_down(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskUsage {
+    pub images_size: i64,
+    pub images_count: u64,
+    pub containers_size: i64,
+    pub containers_count: u64,
+    pub volumes_size: i64,
+    pub volumes_count: u64,
+    pub build_cache_size: i64,
+}
+
+/// Disk usage summary (like `docker system df`).
+#[tauri::command]
+pub async fn system_df(state: tauri::State<'_, AppState>) -> Result<DiskUsage, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let df = docker.df().await.map_err(|e| e.to_string())?;
+
+    let images = df.images.unwrap_or_default();
+    let containers = df.containers.unwrap_or_default();
+    let volumes = df.volumes.unwrap_or_default();
+    let build_cache = df.build_cache.unwrap_or_default();
+
+    Ok(DiskUsage {
+        images_size: df.layers_size.unwrap_or(0),
+        images_count: images.len() as u64,
+        containers_size: containers.iter().map(|c| c.size_rw.unwrap_or(0)).sum(),
+        containers_count: containers.len() as u64,
+        volumes_size: volumes
+            .iter()
+            .filter_map(|v| v.usage_data.as_ref().map(|u| u.size))
+            .sum(),
+        volumes_count: volumes.len() as u64,
+        build_cache_size: build_cache.iter().map(|b| b.size.unwrap_or(0)).sum(),
+    })
+}
+
+/// Global prune: stopped containers, unused images, unused networks, and
+/// optionally unused volumes. Returns the aggregate reclaimed space.
+#[tauri::command]
+pub async fn prune_system(
+    volumes: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<PruneResult, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let mut reclaimed = 0i64;
+    let mut deleted = 0u64;
+
+    let c = docker
+        .prune_containers(None::<PruneContainersOptions<String>>)
+        .await
+        .map_err(|e| e.to_string())?;
+    reclaimed += c.space_reclaimed.unwrap_or(0);
+    deleted += c.containers_deleted.map(|v| v.len() as u64).unwrap_or(0);
+
+    let mut filters = HashMap::new();
+    filters.insert("dangling".to_string(), vec!["false".to_string()]);
+    let img = docker
+        .prune_images(Some(PruneImagesOptions { filters }))
+        .await
+        .map_err(|e| e.to_string())?;
+    reclaimed += img.space_reclaimed.unwrap_or(0);
+    deleted += img.images_deleted.map(|v| v.len() as u64).unwrap_or(0);
+
+    let net = docker
+        .prune_networks(None::<PruneNetworksOptions<String>>)
+        .await
+        .map_err(|e| e.to_string())?;
+    deleted += net.networks_deleted.map(|v| v.len() as u64).unwrap_or(0);
+
+    if volumes {
+        let vol = docker
+            .prune_volumes(None::<PruneVolumesOptions<String>>)
+            .await
+            .map_err(|e| e.to_string())?;
+        reclaimed += vol.space_reclaimed.unwrap_or(0);
+        deleted += vol.volumes_deleted.map(|v| v.len() as u64).unwrap_or(0);
+    }
+
+    Ok(PruneResult {
+        deleted,
+        space_reclaimed: reclaimed,
+    })
 }
 
 /// Non-destructive lifecycle actions on a container. Destructive removal lives in

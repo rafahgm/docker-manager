@@ -3,7 +3,7 @@ import { h, resolveComponent } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { Column } from '@tanstack/vue-table'
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { ContainerAction, ContainerDetails, ContainerInfo, EngineInfo, LogChunk, StatSample } from './composables/useDocker'
+import type { ContainerAction, ContainerDetails, ContainerInfo, DiskUsage, EngineInfo, LogChunk, StatSample } from './composables/useDocker'
 
 const docker = useDocker()
 const toast = useToast()
@@ -14,11 +14,103 @@ const containers = ref<ContainerInfo[]>([])
 const error = ref('')
 const loading = ref(false)
 
-onMounted(async () => {
+// --- Saúde da conexão + reconexão automática ---
+const health = ref<'connected' | 'reconnecting' | 'disconnected'>('disconnected')
+let healthTimer: ReturnType<typeof setInterval> | null = null
+
+async function checkHealth() {
+  if (!engine.value) return
   try {
-    endpoint.value = await docker.getEndpoint()
-  } catch (e) {
-    error.value = String(e)
+    await docker.testConnection()
+    if (health.value !== 'connected') {
+      // Recovered: refresh data and re-establish the event/stats watchers.
+      health.value = 'connected'
+      error.value = ''
+      await refresh()
+      await startWatching()
+    }
+  } catch {
+    health.value = 'reconnecting'
+  }
+}
+
+function startHealthMonitor() {
+  if (!healthTimer) healthTimer = setInterval(checkHealth, 5000)
+}
+
+// --- Tema ---
+const colorMode = useColorMode()
+function toggleTheme() {
+  colorMode.preference = colorMode.value === 'dark' ? 'light' : 'dark'
+}
+
+// --- Conexões salvas (multi-contexto) ---
+interface Connection {
+  name: string
+  endpoint: string
+}
+const connections = ref<Connection[]>([])
+const selectedConnection = ref('')
+const saveOpen = ref(false)
+const saveName = ref('')
+
+const connectionItems = computed(() =>
+  connections.value.map((c) => ({ label: `${c.name} — ${c.endpoint}`, value: c.endpoint })),
+)
+
+function loadConnections() {
+  try {
+    const raw = localStorage.getItem('dm.connections')
+    if (raw) connections.value = JSON.parse(raw)
+    const last = localStorage.getItem('dm.endpoint')
+    if (last) endpoint.value = last
+  } catch {
+    /* ignore corrupt storage */
+  }
+}
+
+watch(
+  connections,
+  (v) => {
+    try {
+      localStorage.setItem('dm.connections', JSON.stringify(v))
+    } catch {
+      /* ignore */
+    }
+  },
+  { deep: true },
+)
+
+async function selectConnection(ep: string) {
+  if (!ep) return
+  endpoint.value = ep
+  await connect()
+}
+
+function saveConnection() {
+  const name = saveName.value.trim()
+  if (!name || !endpoint.value.trim()) return
+  const existing = connections.value.find((c) => c.name === name)
+  if (existing) existing.endpoint = endpoint.value.trim()
+  else connections.value.push({ name, endpoint: endpoint.value.trim() })
+  saveOpen.value = false
+  saveName.value = ''
+}
+
+function removeConnection() {
+  const ep = selectedConnection.value
+  connections.value = connections.value.filter((c) => c.endpoint !== ep)
+  selectedConnection.value = ''
+}
+
+onMounted(async () => {
+  loadConnections()
+  if (!endpoint.value) {
+    try {
+      endpoint.value = await docker.getEndpoint()
+    } catch (e) {
+      error.value = String(e)
+    }
   }
 })
 
@@ -28,10 +120,18 @@ async function connect() {
   try {
     await docker.setEndpoint(endpoint.value)
     engine.value = await docker.testConnection()
+    try {
+      localStorage.setItem('dm.endpoint', endpoint.value)
+    } catch {
+      /* ignore */
+    }
+    health.value = 'connected'
     await refresh()
     await startWatching()
+    startHealthMonitor()
   } catch (e) {
     engine.value = null
+    health.value = 'disconnected'
     error.value = String(e)
   } finally {
     loading.value = false
@@ -131,6 +231,7 @@ onBeforeUnmount(() => {
   unlisten?.()
   unlistenStats?.()
   if (refreshTimer) clearTimeout(refreshTimer)
+  if (healthTimer) clearInterval(healthTimer)
   stopCurrentLogs()
 })
 
@@ -146,6 +247,49 @@ const activeTab = ref('containers')
 async function onImageRan() {
   activeTab.value = 'containers'
   await refresh()
+}
+
+// --- Limpeza de disco (prune global) ---
+const cleanupOpen = ref(false)
+const disk = ref<DiskUsage | null>(null)
+const diskLoading = ref(false)
+const pruneVolumes = ref(false)
+const pruning = ref(false)
+
+async function loadDisk() {
+  diskLoading.value = true
+  try {
+    disk.value = await docker.systemDf()
+  } catch (e) {
+    toast.add({ title: 'Falha ao ler uso de disco', description: String(e), color: 'error' })
+  } finally {
+    diskLoading.value = false
+  }
+}
+
+async function openCleanup() {
+  cleanupOpen.value = true
+  disk.value = null
+  pruneVolumes.value = false
+  await loadDisk()
+}
+
+async function runPrune() {
+  pruning.value = true
+  try {
+    const res = await docker.pruneSystem(pruneVolumes.value)
+    toast.add({
+      title: 'Limpeza concluída',
+      description: `${res.deleted} itens · ${formatBytes(res.spaceReclaimed)} liberados`,
+      color: 'success',
+    })
+    await loadDisk()
+    await refresh()
+  } catch (e) {
+    toast.add({ title: 'Falha na limpeza', description: String(e), color: 'error' })
+  } finally {
+    pruning.value = false
+  }
 }
 const tabs = [
   { label: 'Containers', icon: 'i-lucide-box', slot: 'containers' as const },
@@ -436,6 +580,23 @@ function rowActions(c: ContainerInfo): DropdownMenuItem[][] {
       <div class="flex items-center gap-2">
         <UIcon name="i-lucide-container" class="text-2xl text-primary" />
         <h1 class="text-2xl font-bold">Docker Manager</h1>
+        <UButton
+          v-if="engine"
+          icon="i-lucide-brush-cleaning"
+          color="neutral"
+          variant="ghost"
+          class="ml-auto"
+          aria-label="Limpeza de disco"
+          @click="openCleanup"
+        />
+        <UButton
+          :icon="colorMode.value === 'dark' ? 'i-lucide-sun' : 'i-lucide-moon'"
+          color="neutral"
+          variant="ghost"
+          :class="engine ? '' : 'ml-auto'"
+          aria-label="Alternar tema"
+          @click="toggleTheme"
+        />
       </div>
 
       <UCollapsible>
@@ -488,6 +649,25 @@ ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:237
       </UCollapsible>
 
       <UCard>
+        <div v-if="connections.length" class="flex items-end gap-2 flex-wrap mb-3">
+          <UFormField label="Conexões salvas" class="flex-1 min-w-64">
+            <USelect
+              v-model="selectedConnection"
+              :items="connectionItems"
+              placeholder="Selecionar conexão"
+              class="w-full"
+              @update:model-value="selectConnection($event as string)"
+            />
+          </UFormField>
+          <UButton
+            :disabled="!selectedConnection"
+            color="neutral"
+            variant="subtle"
+            icon="i-lucide-trash-2"
+            aria-label="Remover conexão"
+            @click="removeConnection"
+          />
+        </div>
         <div class="flex items-end gap-3 flex-wrap">
           <UFormField label="Endpoint" class="flex-1 min-w-64">
             <UInput
@@ -498,6 +678,15 @@ ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:237
             />
           </UFormField>
           <UButton :loading="loading" icon="i-lucide-plug" @click="connect">Conectar</UButton>
+          <UButton
+            color="neutral"
+            variant="subtle"
+            icon="i-lucide-save"
+            :disabled="!endpoint.trim()"
+            @click="saveOpen = true"
+          >
+            Salvar
+          </UButton>
           <UButton
             :loading="loading"
             :disabled="!engine"
@@ -520,7 +709,16 @@ ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:237
       />
 
       <UAlert
-        v-if="engine"
+        v-if="engine && health === 'reconnecting'"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-loader-circle"
+        title="Conexão perdida — reconectando…"
+        :description="`Tentando restabelecer ${endpoint}`"
+        :ui="{ icon: 'animate-spin' }"
+      />
+      <UAlert
+        v-else-if="engine"
         color="success"
         variant="subtle"
         icon="i-lucide-circle-check"
@@ -610,6 +808,59 @@ ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:237
         </template>
       </UTabs>
     </div>
+
+    <UModal v-model:open="cleanupOpen" title="Limpeza de disco">
+      <template #body>
+        <div v-if="diskLoading" class="text-muted text-sm">Carregando…</div>
+        <div v-else-if="disk" class="space-y-2 text-sm">
+          <div class="flex justify-between">
+            <span class="text-muted">Imagens ({{ disk.imagesCount }})</span>
+            <span class="tabular-nums">{{ formatBytes(disk.imagesSize) }}</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-muted">Containers ({{ disk.containersCount }})</span>
+            <span class="tabular-nums">{{ formatBytes(disk.containersSize) }}</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-muted">Volumes ({{ disk.volumesCount }})</span>
+            <span class="tabular-nums">{{ formatBytes(disk.volumesSize) }}</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-muted">Build cache</span>
+            <span class="tabular-nums">{{ formatBytes(disk.buildCacheSize) }}</span>
+          </div>
+          <USeparator />
+          <USwitch v-model="pruneVolumes" label="Incluir volumes não usados (apaga dados)" />
+          <p class="text-xs text-muted">
+            Remove containers parados, imagens e networks não usadas{{ pruneVolumes ? ' e volumes' : '' }}.
+          </p>
+        </div>
+      </template>
+      <template #footer>
+        <div class="flex justify-end gap-2 w-full">
+          <UButton color="neutral" variant="subtle" :disabled="pruning" @click="cleanupOpen = false">
+            Fechar
+          </UButton>
+          <UButton color="error" icon="i-lucide-brush-cleaning" :loading="pruning" @click="runPrune">
+            Limpar
+          </UButton>
+        </div>
+      </template>
+    </UModal>
+
+    <UModal v-model:open="saveOpen" title="Salvar conexão">
+      <template #body>
+        <UFormField label="Nome" :hint="endpoint">
+          <UInput v-model="saveName" placeholder="ex.: WSL local" class="w-full" @keydown.enter="saveConnection" />
+        </UFormField>
+      </template>
+      <template #footer>
+        <div class="flex justify-end gap-2 w-full">
+          <UButton color="neutral" variant="subtle" @click="saveOpen = false">Cancelar</UButton>
+          <UButton :disabled="!saveName.trim()" @click="saveConnection">Salvar</UButton>
+        </div>
+      </template>
+    </UModal>
 
     <UModal v-model:open="confirmOpen" :title="pending?.label">
       <template #body>
