@@ -15,6 +15,7 @@ pub fn run() {
     .manage(AppState {
       endpoint: Mutex::new(docker::default_endpoint()),
       generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+      stats_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
       log_tasks: Mutex::new(std::collections::HashMap::new()),
       log_seq: std::sync::atomic::AtomicU64::new(0),
       exec_sessions: Mutex::new(std::collections::HashMap::new()),
@@ -37,6 +38,7 @@ pub fn run() {
       docker::resize_terminal,
       docker::terminal_close,
       docker::watch_events,
+      docker::watch_stats,
     ])
     .setup(|app| {
       if cfg!(debug_assertions) {

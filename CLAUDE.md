@@ -117,6 +117,17 @@ ROADMAP.md      # plano de fases do projeto
       o `exec_id` em `AppState.exec_sessions` para isso
 - [x] Validado contra um daemon Docker real
 
+### Fase 4 — métricas e monitoramento (em andamento)
+- [x] `watch_stats(ids)`: um stream `docker.stats` por container (running), computa
+      CPU% (deltas cpu/precpu), memória (usage − inactive_file / limit), totais de
+      rede e block-IO, e emite `stats-event`. Supersede via `AppState.stats_gen`
+- [x] Frontend: `onStat` mantém `stats` (último valor) + `statHistory` (série p/
+      sparkline) + `statRates` (taxa/s de rede e disco). `syncStatsWatch` só reinicia
+      quando o conjunto de containers running muda
+- [x] Sparklines de CPU e memória na tabela (`app/components/Sparkline.vue`, SVG)
+- [x] Cards de recursos no painel de detalhes (CPU, memória, rede/s, disco I/O/s)
+- [ ] Validar contra um daemon Docker real
+
 ## Conexão Windows→WSL (TCP)
 
 No Windows o app conecta ao Docker do WSL por TCP em `tcp://localhost:2375`. A

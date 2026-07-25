@@ -16,6 +16,17 @@ export interface LogChunk {
   text: string
 }
 
+export interface StatSample {
+  id: string
+  cpuPct: number
+  memUsage: number
+  memLimit: number
+  memPct: number
+  netRx: number
+  netTx: number
+  blkRead: number
+  blkWrite: number
+}
 
 export interface KeyVal {
   key: string
@@ -101,5 +112,6 @@ export function useDocker() {
       invoke<void>('resize_terminal', { session, rows, cols }),
     terminalClose: (session: number) => invoke<void>('terminal_close', { session }),
     watchEvents: () => invoke<void>('watch_events'),
+    watchStats: (ids: string[]) => invoke<void>('watch_stats', { ids }),
   }
 }

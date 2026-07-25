@@ -64,9 +64,9 @@ Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
 - [x] Terminal interativo (exec) com xterm.js, com resize do PTY (`resize_exec`).
 - ✅ Entregável: paridade com logs/terminal do Docker Desktop.
 
-### Fase 4 — Métricas e monitoramento
-- Stats em tempo real (`/stats`): CPU %, memória, rede, disk I/O.
-- Sparklines na lista + gráficos detalhados no painel.
+### Fase 4 — Métricas e monitoramento — implementada; falta validar em daemon real
+- [x] Stats em tempo real (`/stats`): CPU %, memória, rede, disk I/O.
+- [x] Sparklines na lista + cards de recursos no painel.
 - ✅ Entregável: dashboard de recursos por container.
 
 ### Fase 5 — Imagens

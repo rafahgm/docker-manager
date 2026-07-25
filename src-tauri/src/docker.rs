@@ -12,7 +12,7 @@
 
 use bollard::container::{
     InspectContainerOptions, KillContainerOptions, ListContainersOptions, LogOutput, LogsOptions,
-    RemoveContainerOptions, StartContainerOptions,
+    MemoryStatsStats, RemoveContainerOptions, StartContainerOptions, Stats, StatsOptions,
 };
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecResults};
 use bollard::models::PortTypeEnum;
@@ -34,6 +34,9 @@ pub struct AppState {
     /// Bumped every time a new events watcher starts, so stale watchers (e.g. from
     /// a previous endpoint) can notice they were superseded and stop.
     pub generation: Arc<AtomicU64>,
+    /// Same idea for the stats watchers, which restart whenever the running set
+    /// changes.
+    pub stats_gen: Arc<AtomicU64>,
     /// Running log-stream tasks, keyed by session id, so they can be aborted.
     pub log_tasks: Mutex<HashMap<u64, tauri::async_runtime::JoinHandle<()>>>,
     /// Monotonic source of log-stream session ids.
@@ -641,6 +644,138 @@ pub async fn resize_terminal(
 #[tauri::command]
 pub async fn terminal_close(session: u64, state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.exec_sessions.lock().unwrap().remove(&session);
+    Ok(())
+}
+
+/// One resource-usage sample for a container, forwarded as `stats-event`.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct StatSample {
+    pub id: String,
+    pub cpu_pct: f64,
+    pub mem_usage: u64,
+    pub mem_limit: u64,
+    pub mem_pct: f64,
+    pub net_rx: u64,
+    pub net_tx: u64,
+    pub blk_read: u64,
+    pub blk_write: u64,
+}
+
+/// CPU usage percent, computed from the deltas Docker includes in a streamed
+/// stats frame (current vs. `precpu`), scaled by the number of CPUs.
+fn cpu_percent(s: &Stats) -> f64 {
+    let cpu_delta =
+        s.cpu_stats.cpu_usage.total_usage as f64 - s.precpu_stats.cpu_usage.total_usage as f64;
+    let system_delta = s.cpu_stats.system_cpu_usage.unwrap_or(0) as f64
+        - s.precpu_stats.system_cpu_usage.unwrap_or(0) as f64;
+    let cpus = s
+        .cpu_stats
+        .online_cpus
+        .or_else(|| s.cpu_stats.cpu_usage.percpu_usage.as_ref().map(|v| v.len() as u64))
+        .unwrap_or(1)
+        .max(1) as f64;
+
+    if system_delta > 0.0 && cpu_delta > 0.0 {
+        (cpu_delta / system_delta) * cpus * 100.0
+    } else {
+        0.0
+    }
+}
+
+/// Memory used (usage minus inactive file cache, like Docker Desktop) and limit.
+fn mem_used_limit(s: &Stats) -> (u64, u64) {
+    let usage = s.memory_stats.usage.unwrap_or(0);
+    let inactive = match &s.memory_stats.stats {
+        Some(MemoryStatsStats::V1(v1)) => v1.inactive_file,
+        Some(MemoryStatsStats::V2(v2)) => v2.inactive_file,
+        None => 0,
+    };
+    (usage.saturating_sub(inactive), s.memory_stats.limit.unwrap_or(0))
+}
+
+/// Cumulative rx/tx bytes summed across all interfaces.
+fn net_totals(s: &Stats) -> (u64, u64) {
+    s.networks
+        .as_ref()
+        .map(|nets| {
+            nets.values()
+                .fold((0u64, 0u64), |(rx, tx), n| (rx + n.rx_bytes, tx + n.tx_bytes))
+        })
+        .unwrap_or((0, 0))
+}
+
+/// Cumulative block-IO read/write bytes.
+fn blk_totals(s: &Stats) -> (u64, u64) {
+    let (mut read, mut write) = (0u64, 0u64);
+    if let Some(entries) = &s.blkio_stats.io_service_bytes_recursive {
+        for e in entries {
+            match e.op.to_lowercase().as_str() {
+                "read" => read += e.value,
+                "write" => write += e.value,
+                _ => {}
+            }
+        }
+    }
+    (read, write)
+}
+
+/// Stream live resource stats for each id in `ids`, emitting `stats-event` per
+/// sample. Re-invoking (e.g. when the running set changes) supersedes the previous
+/// batch of stats streams via `stats_gen`.
+#[tauri::command]
+pub async fn watch_stats(
+    ids: Vec<String>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let endpoint = current_endpoint(&state);
+    let generation = state.stats_gen.clone();
+    let my_gen = generation.fetch_add(1, Ordering::SeqCst) + 1;
+
+    for id in ids {
+        let docker = connect(&endpoint).await?;
+        let app = app.clone();
+        let generation = generation.clone();
+
+        tauri::async_runtime::spawn(async move {
+            let opts = StatsOptions {
+                stream: true,
+                one_shot: false,
+            };
+            let mut stream = docker.stats(&id, Some(opts));
+
+            while let Some(item) = stream.next().await {
+                if generation.load(Ordering::SeqCst) != my_gen {
+                    break;
+                }
+                let Ok(s) = item else { break };
+
+                let (mem_usage, mem_limit) = mem_used_limit(&s);
+                let mem_pct = if mem_limit > 0 {
+                    mem_usage as f64 / mem_limit as f64 * 100.0
+                } else {
+                    0.0
+                };
+                let (net_rx, net_tx) = net_totals(&s);
+                let (blk_read, blk_write) = blk_totals(&s);
+
+                let sample = StatSample {
+                    id: id.clone(),
+                    cpu_pct: cpu_percent(&s),
+                    mem_usage,
+                    mem_limit,
+                    mem_pct,
+                    net_rx,
+                    net_tx,
+                    blk_read,
+                    blk_write,
+                };
+                let _ = app.emit("stats-event", sample);
+            }
+        });
+    }
+
     Ok(())
 }
 

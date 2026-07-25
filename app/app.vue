@@ -3,7 +3,7 @@ import { h, resolveComponent } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { Column } from '@tanstack/vue-table'
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { ContainerAction, ContainerDetails, ContainerInfo, EngineInfo, LogChunk } from './composables/useDocker'
+import type { ContainerAction, ContainerDetails, ContainerInfo, EngineInfo, LogChunk, StatSample } from './composables/useDocker'
 
 const docker = useDocker()
 const toast = useToast()
@@ -43,6 +43,7 @@ async function refresh() {
   loading.value = true
   try {
     containers.value = await docker.listContainers()
+    syncStatsWatch()
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -50,9 +51,64 @@ async function refresh() {
   }
 }
 
+// --- Métricas em tempo real (stats) ---
+
+const STAT_HISTORY = 40
+const stats = reactive<Record<string, StatSample>>({})
+const statHistory = reactive<Record<string, { cpu: number[]; mem: number[] }>>({})
+// Per-second rates derived from consecutive cumulative samples (~1 Hz stream).
+const statRates = reactive<Record<string, { rx: number; tx: number; read: number; write: number }>>({})
+const prevTotals: Record<string, StatSample> = {}
+
+function onStat(s: StatSample) {
+  const prev = prevTotals[s.id]
+  if (prev) {
+    statRates[s.id] = {
+      rx: Math.max(0, s.netRx - prev.netRx),
+      tx: Math.max(0, s.netTx - prev.netTx),
+      read: Math.max(0, s.blkRead - prev.blkRead),
+      write: Math.max(0, s.blkWrite - prev.blkWrite),
+    }
+  }
+  prevTotals[s.id] = s
+
+  stats[s.id] = s
+  const h = (statHistory[s.id] ??= { cpu: [], mem: [] })
+  h.cpu.push(s.cpuPct)
+  h.mem.push(s.memPct)
+  if (h.cpu.length > STAT_HISTORY) h.cpu.shift()
+  if (h.mem.length > STAT_HISTORY) h.mem.shift()
+}
+
+// Restart the stats streams only when the set of running containers changes.
+let lastStatsKey = ''
+function syncStatsWatch() {
+  const ids = containers.value
+    .filter((c) => c.state === 'running')
+    .map((c) => c.id)
+    .sort()
+  const key = ids.join(',')
+  if (key === lastStatsKey) return
+  lastStatsKey = key
+  docker.watchStats(ids)
+}
+
+function formatBytes(n: number) {
+  if (n < 1024) return `${n} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let v = n / 1024
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${v.toFixed(1)} ${units[i]}`
+}
+
 // Reactive updates: subscribe to the daemon's container events (via Rust) and
 // refresh the list on each, debounced so a burst collapses into one reload.
 let unlisten: UnlistenFn | null = null
+let unlistenStats: UnlistenFn | null = null
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
 
 function scheduleRefresh() {
@@ -65,10 +121,15 @@ async function startWatching() {
   if (!unlisten) {
     unlisten = await listen('docker-event', () => scheduleRefresh())
   }
+  if (!unlistenStats) {
+    unlistenStats = await listen<StatSample>('stats-event', (e) => onStat(e.payload))
+  }
+  syncStatsWatch()
 }
 
 onBeforeUnmount(() => {
   unlisten?.()
+  unlistenStats?.()
   if (refreshTimer) clearTimeout(refreshTimer)
   stopCurrentLogs()
 })
@@ -130,6 +191,8 @@ const columns: TableColumn<ContainerInfo>[] = [
   { accessorKey: 'name', header: sortableHeader('Nome') },
   { accessorKey: 'image', header: sortableHeader('Imagem') },
   { accessorKey: 'state', header: sortableHeader('Estado') },
+  { id: 'cpu', header: 'CPU' },
+  { id: 'mem', header: 'Memória' },
   { accessorKey: 'status', header: 'Status' },
   { accessorKey: 'ports', header: 'Portas' },
   { id: 'actions', header: '' },
@@ -474,6 +537,25 @@ ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:237
               {{ row.original.state }}
             </UBadge>
           </template>
+          <template #cpu-cell="{ row }">
+            <div v-if="stats[row.original.id]" class="flex items-center gap-2 text-primary">
+              <Sparkline :data="statHistory[row.original.id]?.cpu ?? []" :max="100" />
+              <span class="text-highlighted tabular-nums w-12">
+                {{ stats[row.original.id]!.cpuPct.toFixed(1) }}%
+              </span>
+            </div>
+            <span v-else class="text-muted">—</span>
+          </template>
+          <template #mem-cell="{ row }">
+            <div v-if="stats[row.original.id]" class="flex items-center gap-2 text-info">
+              <Sparkline :data="statHistory[row.original.id]?.mem ?? []" :max="100" />
+              <span class="text-highlighted tabular-nums whitespace-nowrap">
+                {{ stats[row.original.id]!.memPct.toFixed(0) }}%
+                <span class="text-muted">· {{ formatBytes(stats[row.original.id]!.memUsage) }}</span>
+              </span>
+            </div>
+            <span v-else class="text-muted">—</span>
+          </template>
           <template #ports-cell="{ row }">
             <span class="font-mono text-xs">{{ row.original.ports.join(', ') }}</span>
           </template>
@@ -535,6 +617,44 @@ ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:237
           <div class="flex flex-wrap items-center gap-2">
             <UBadge :color="stateColor(details.state)" variant="subtle">{{ details.state }}</UBadge>
             <code class="text-xs text-muted">{{ shortId(details.id) }}</code>
+          </div>
+
+          <div v-if="stats[details.id]" class="grid grid-cols-2 gap-3">
+            <div class="rounded-md border border-default p-3">
+              <p class="text-xs text-muted mb-1">CPU</p>
+              <div class="flex items-center justify-between gap-2 text-primary">
+                <span class="text-lg font-semibold text-highlighted tabular-nums">
+                  {{ stats[details.id]!.cpuPct.toFixed(1) }}%
+                </span>
+                <Sparkline :data="statHistory[details.id]?.cpu ?? []" :max="100" :width="90" :height="28" />
+              </div>
+            </div>
+            <div class="rounded-md border border-default p-3">
+              <p class="text-xs text-muted mb-1">Memória</p>
+              <div class="flex items-center justify-between gap-2 text-info">
+                <span class="text-lg font-semibold text-highlighted tabular-nums">
+                  {{ stats[details.id]!.memPct.toFixed(0) }}%
+                </span>
+                <Sparkline :data="statHistory[details.id]?.mem ?? []" :max="100" :width="90" :height="28" />
+              </div>
+              <p class="text-xs text-muted mt-1">
+                {{ formatBytes(stats[details.id]!.memUsage) }} / {{ formatBytes(stats[details.id]!.memLimit) }}
+              </p>
+            </div>
+            <div class="rounded-md border border-default p-3">
+              <p class="text-xs text-muted mb-1">Rede</p>
+              <p class="text-sm tabular-nums">
+                ↓ {{ formatBytes(statRates[details.id]?.rx ?? 0) }}/s ·
+                ↑ {{ formatBytes(statRates[details.id]?.tx ?? 0) }}/s
+              </p>
+            </div>
+            <div class="rounded-md border border-default p-3">
+              <p class="text-xs text-muted mb-1">Disco I/O</p>
+              <p class="text-sm tabular-nums">
+                R {{ formatBytes(statRates[details.id]?.read ?? 0) }}/s ·
+                W {{ formatBytes(statRates[details.id]?.write ?? 0) }}/s
+              </p>
+            </div>
           </div>
 
           <div class="space-y-1">
