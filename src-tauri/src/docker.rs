@@ -11,8 +11,10 @@
 //!               otherwise `/var/run/docker.sock`.
 
 use bollard::container::{
-    KillContainerOptions, ListContainersOptions, RemoveContainerOptions, StartContainerOptions,
+    InspectContainerOptions, KillContainerOptions, ListContainersOptions, LogOutput, LogsOptions,
+    RemoveContainerOptions, StartContainerOptions,
 };
+use bollard::exec::{CreateExecOptions, StartExecResults};
 use bollard::models::PortTypeEnum;
 use bollard::system::EventsOptions;
 use bollard::Docker;
@@ -21,7 +23,10 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use tauri::ipc::Channel;
 use tauri::Emitter;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 /// App-wide state holding the currently selected Docker endpoint.
 pub struct AppState {
@@ -29,6 +34,14 @@ pub struct AppState {
     /// Bumped every time a new events watcher starts, so stale watchers (e.g. from
     /// a previous endpoint) can notice they were superseded and stop.
     pub generation: Arc<AtomicU64>,
+    /// Running log-stream tasks, keyed by session id, so they can be aborted.
+    pub log_tasks: Mutex<HashMap<u64, tauri::async_runtime::JoinHandle<()>>>,
+    /// Monotonic source of log-stream session ids.
+    pub log_seq: AtomicU64,
+    /// stdin senders for live exec/terminal sessions, keyed by session id.
+    pub exec_inputs: Mutex<HashMap<u64, UnboundedSender<Vec<u8>>>>,
+    /// Monotonic source of exec/terminal session ids.
+    pub exec_seq: AtomicU64,
 }
 
 /// Best-effort default endpoint for the current platform.
@@ -255,6 +268,338 @@ pub async fn remove_container(
         .await
         .map_err(|e| e.to_string())?;
 
+    Ok(())
+}
+
+/// Serialize a bollard model enum to its wire string (e.g. `RUNNING` -> "running").
+fn enum_str<T: Serialize>(v: &T) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|x| x.as_str().map(String::from))
+        .unwrap_or_default()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyVal {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MountInfo {
+    pub typ: String,
+    pub source: String,
+    pub destination: String,
+    pub rw: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkInfo {
+    pub name: String,
+    pub ip_address: String,
+    pub gateway: String,
+    pub mac_address: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerDetails {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub created: String,
+    pub command: String,
+    pub restart_policy: String,
+    pub ports: Vec<String>,
+    pub env: Vec<String>,
+    pub mounts: Vec<MountInfo>,
+    pub networks: Vec<NetworkInfo>,
+    pub labels: Vec<KeyVal>,
+}
+
+/// Full `inspect` of a container, curated into a UI-friendly shape.
+#[tauri::command]
+pub async fn inspect_container(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ContainerDetails, String> {
+    let endpoint = current_endpoint(&state);
+    let docker = connect(&endpoint).await?;
+
+    let c = docker
+        .inspect_container(&id, None::<InspectContainerOptions>)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let config = c.config.unwrap_or_default();
+    let host_config = c.host_config.unwrap_or_default();
+    let net = c.network_settings.unwrap_or_default();
+
+    let command = config
+        .cmd
+        .as_ref()
+        .map(|cmd| cmd.join(" "))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| c.path.clone().unwrap_or_default());
+
+    let restart_policy = host_config
+        .restart_policy
+        .and_then(|p| p.name)
+        .map(|n| enum_str(&n))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "no".to_string());
+
+    // Published/exposed ports from network settings.
+    let mut ports: Vec<String> = net
+        .ports
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|(port, bindings)| match bindings {
+            Some(bs) if !bs.is_empty() => bs
+                .into_iter()
+                .map(|b| {
+                    format!(
+                        "{}:{}->{}",
+                        b.host_ip.unwrap_or_default(),
+                        b.host_port.unwrap_or_default(),
+                        port
+                    )
+                })
+                .collect::<Vec<_>>(),
+            _ => vec![port],
+        })
+        .collect();
+    ports.sort();
+
+    let mounts = c
+        .mounts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| MountInfo {
+            typ: m.typ.map(|t| enum_str(&t)).unwrap_or_default(),
+            source: m.source.unwrap_or_default(),
+            destination: m.destination.unwrap_or_default(),
+            rw: m.rw.unwrap_or(false),
+        })
+        .collect();
+
+    let mut networks: Vec<NetworkInfo> = net
+        .networks
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, e)| NetworkInfo {
+            name,
+            ip_address: e.ip_address.unwrap_or_default(),
+            gateway: e.gateway.unwrap_or_default(),
+            mac_address: e.mac_address.unwrap_or_default(),
+        })
+        .collect();
+    networks.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let mut labels: Vec<KeyVal> = config
+        .labels
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(key, value)| KeyVal { key, value })
+        .collect();
+    labels.sort_by(|a, b| a.key.cmp(&b.key));
+
+    Ok(ContainerDetails {
+        id: c.id.unwrap_or_default(),
+        name: c.name.unwrap_or_default().trim_start_matches('/').to_string(),
+        image: config.image.unwrap_or_default(),
+        state: c.state.and_then(|s| s.status).map(|s| enum_str(&s)).unwrap_or_default(),
+        created: c.created.unwrap_or_default(),
+        command,
+        restart_policy,
+        ports,
+        env: config.env.unwrap_or_default(),
+        mounts,
+        networks,
+        labels,
+    })
+}
+
+/// One chunk of container log output, forwarded over a Tauri channel.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LogChunk {
+    pub stream: String,
+    pub text: String,
+}
+
+/// Stream a container's logs to the frontend via `on_log`. Returns a session id
+/// that `stop_logs` can use to abort the stream (e.g. when the panel closes or
+/// options change and the stream must be restarted).
+#[tauri::command]
+pub async fn stream_logs(
+    id: String,
+    tail: String,
+    timestamps: bool,
+    follow: bool,
+    on_log: Channel<LogChunk>,
+    state: tauri::State<'_, AppState>,
+) -> Result<u64, String> {
+    let endpoint = current_endpoint(&state);
+    let docker = connect(&endpoint).await?;
+
+    let session = state.log_seq.fetch_add(1, Ordering::SeqCst) + 1;
+
+    let handle = tauri::async_runtime::spawn(async move {
+        let opts = LogsOptions::<String> {
+            follow,
+            stdout: true,
+            stderr: true,
+            timestamps,
+            tail,
+            ..Default::default()
+        };
+
+        let mut stream = docker.logs(&id, Some(opts));
+        while let Some(item) = stream.next().await {
+            let Ok(out) = item else { break };
+            let (stream_name, bytes) = match out {
+                LogOutput::StdErr { message } => ("stderr", message),
+                LogOutput::StdOut { message } => ("stdout", message),
+                LogOutput::Console { message } => ("stdout", message),
+                LogOutput::StdIn { message } => ("stdin", message),
+            };
+            let chunk = LogChunk {
+                stream: stream_name.to_string(),
+                text: String::from_utf8_lossy(&bytes).to_string(),
+            };
+            if on_log.send(chunk).is_err() {
+                break;
+            }
+        }
+    });
+
+    state.log_tasks.lock().unwrap().insert(session, handle);
+    Ok(session)
+}
+
+/// Abort a running log stream started by `stream_logs`.
+#[tauri::command]
+pub async fn stop_logs(session: u64, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    if let Some(handle) = state.log_tasks.lock().unwrap().remove(&session) {
+        handle.abort();
+    }
+    Ok(())
+}
+
+/// Prompt for a path with a native dialog and write `contents` there. Returns the
+/// chosen path, or `None` if the user cancelled.
+#[tauri::command]
+pub async fn save_text_file(
+    default_name: String,
+    contents: String,
+) -> Result<Option<String>, String> {
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new().set_file_name(&default_name).save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    match path {
+        Some(p) => {
+            std::fs::write(&p, contents).map_err(|e| e.to_string())?;
+            Ok(Some(p.to_string_lossy().to_string()))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Open an interactive exec (TTY) inside a container. Output bytes are pushed to
+/// `on_output`; stdin arrives via `terminal_write`. Returns a session id used by
+/// `terminal_write` / `terminal_close`.
+#[tauri::command]
+pub async fn start_terminal(
+    id: String,
+    cmd: Vec<String>,
+    on_output: Channel<Vec<u8>>,
+    state: tauri::State<'_, AppState>,
+) -> Result<u64, String> {
+    let endpoint = current_endpoint(&state);
+    let docker = connect(&endpoint).await?;
+
+    let exec = docker
+        .create_exec(
+            &id,
+            CreateExecOptions {
+                attach_stdin: Some(true),
+                attach_stdout: Some(true),
+                attach_stderr: Some(true),
+                tty: Some(true),
+                cmd: Some(cmd),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let started = docker
+        .start_exec(&exec.id, None)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let session = state.exec_seq.fetch_add(1, Ordering::SeqCst) + 1;
+
+    match started {
+        StartExecResults::Attached { mut output, mut input } => {
+            let (tx, mut rx) = unbounded_channel::<Vec<u8>>();
+            state.exec_inputs.lock().unwrap().insert(session, tx);
+
+            // stdin: forward bytes from `terminal_write` into the exec. Dropping the
+            // sender (terminal_close) ends this loop and closes stdin.
+            tauri::async_runtime::spawn(async move {
+                while let Some(bytes) = rx.recv().await {
+                    if input.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                    let _ = input.flush().await;
+                }
+            });
+
+            // stdout/stderr: push raw bytes to the frontend terminal.
+            tauri::async_runtime::spawn(async move {
+                while let Some(item) = output.next().await {
+                    let Ok(out) = item else { break };
+                    if on_output.send(out.into_bytes().to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        StartExecResults::Detached => {
+            return Err("exec started detached (esperava TTY anexado)".into());
+        }
+    }
+
+    Ok(session)
+}
+
+/// Write stdin bytes to a running terminal session.
+#[tauri::command]
+pub async fn terminal_write(
+    session: u64,
+    data: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    if let Some(tx) = state.exec_inputs.lock().unwrap().get(&session) {
+        tx.send(data.into_bytes()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Close a terminal session: dropping the stdin sender ends the writer task and
+/// closes the exec, which in turn ends the output stream.
+#[tauri::command]
+pub async fn terminal_close(session: u64, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.exec_inputs.lock().unwrap().remove(&session);
     Ok(())
 }
 

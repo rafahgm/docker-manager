@@ -3,7 +3,7 @@ import { h, resolveComponent } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { Column } from '@tanstack/vue-table'
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { ContainerAction, ContainerInfo, EngineInfo } from './composables/useDocker'
+import type { ContainerAction, ContainerDetails, ContainerInfo, EngineInfo, LogChunk } from './composables/useDocker'
 
 const docker = useDocker()
 const toast = useToast()
@@ -70,6 +70,7 @@ async function startWatching() {
 onBeforeUnmount(() => {
   unlisten?.()
   if (refreshTimer) clearTimeout(refreshTimer)
+  stopCurrentLogs()
 })
 
 function stateColor(state: string): 'success' | 'warning' | 'neutral' {
@@ -183,17 +184,152 @@ async function onConfirm() {
   pending.value = null
 }
 
+// --- Painel de detalhes (inspect) ---
+
+const detailsOpen = ref(false)
+const details = ref<ContainerDetails | null>(null)
+const detailsName = ref('')
+const detailsLoading = ref(false)
+const detailsError = ref('')
+
+async function openDetails(c: ContainerInfo) {
+  detailsName.value = c.name
+  detailsError.value = ''
+  details.value = null
+  detailsLoading.value = true
+  detailsOpen.value = true
+  try {
+    details.value = await docker.inspectContainer(c.id)
+  } catch (e) {
+    detailsError.value = String(e)
+  } finally {
+    detailsLoading.value = false
+  }
+}
+
+function shortId(id: string) {
+  return id.replace(/^sha256:/, '').slice(0, 12)
+}
+
+// --- Logs em streaming ---
+
+const logsOpen = ref(false)
+const logsName = ref('')
+const logsContainerId = ref('')
+const logLines = ref<LogChunk[]>([])
+const logSession = ref<number | null>(null)
+const logFollow = ref(true)
+const logTimestamps = ref(false)
+const logSearch = ref('')
+const logsError = ref('')
+const logsBusy = ref(false)
+const logBox = ref<HTMLElement | null>(null)
+
+const MAX_LOG_LINES = 5000
+
+const filteredLogLines = computed(() => {
+  const q = logSearch.value.trim().toLowerCase()
+  if (!q) return logLines.value
+  return logLines.value.filter((l) => l.text.toLowerCase().includes(q))
+})
+
+function appendChunk(chunk: LogChunk) {
+  for (const line of chunk.text.split('\n')) {
+    if (line.length) logLines.value.push({ stream: chunk.stream, text: line })
+  }
+  if (logLines.value.length > MAX_LOG_LINES) {
+    logLines.value.splice(0, logLines.value.length - MAX_LOG_LINES)
+  }
+}
+
+async function stopCurrentLogs() {
+  if (logSession.value != null) {
+    await docker.stopLogs(logSession.value)
+    logSession.value = null
+  }
+}
+
+async function restartLogs() {
+  await stopCurrentLogs()
+  logLines.value = []
+  logsError.value = ''
+  logsBusy.value = true
+  try {
+    logSession.value = await docker.streamLogs(
+      logsContainerId.value,
+      'all',
+      logTimestamps.value,
+      logFollow.value,
+      appendChunk,
+    )
+  } catch (e) {
+    logsError.value = String(e)
+  } finally {
+    logsBusy.value = false
+  }
+}
+
+async function openLogs(c: ContainerInfo) {
+  logsName.value = c.name
+  logsContainerId.value = c.id
+  logsOpen.value = true
+  await restartLogs()
+}
+
+// --- Terminal (exec) ---
+
+const terminalOpen = ref(false)
+const terminalName = ref('')
+const terminalContainerId = ref('')
+
+function openTerminal(c: ContainerInfo) {
+  terminalName.value = c.name
+  terminalContainerId.value = c.id
+  terminalOpen.value = true
+}
+
+async function downloadLogs() {
+  const text = logLines.value.map((l) => l.text).join('\n')
+  try {
+    const path = await docker.saveTextFile(`${logsName.value}-logs.txt`, text)
+    if (path) toast.add({ title: 'Logs salvos', description: path, color: 'success' })
+  } catch (e) {
+    toast.add({ title: 'Falha ao salvar', description: String(e), color: 'error' })
+  }
+}
+
+watch([logFollow, logTimestamps], () => {
+  if (logsOpen.value) restartLogs()
+})
+
+watch(logsOpen, (open) => {
+  if (!open) stopCurrentLogs()
+})
+
+watch(
+  () => logLines.value.length,
+  async () => {
+    if (!logFollow.value) return
+    await nextTick()
+    if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight
+  },
+)
+
 // Itens do menu por container, conforme o estado atual.
 function rowActions(c: ContainerInfo): DropdownMenuItem[][] {
   const running = c.state === 'running'
   const paused = c.state === 'paused'
 
-  const lifecycle: DropdownMenuItem[] = []
+  const lifecycle: DropdownMenuItem[] = [
+    { label: 'Detalhes', icon: 'i-lucide-info', onSelect: () => openDetails(c) },
+    { label: 'Logs', icon: 'i-lucide-scroll-text', onSelect: () => openLogs(c) },
+  ]
   if (!running && !paused) {
     lifecycle.push({ label: 'Iniciar', icon: 'i-lucide-play', onSelect: () => runAction(c, 'start') })
   }
   if (running) {
     lifecycle.push(
+      { label: 'Terminal', icon: 'i-lucide-square-terminal', onSelect: () => openTerminal(c) },
       { label: 'Parar', icon: 'i-lucide-square', onSelect: () => runAction(c, 'stop') },
       { label: 'Reiniciar', icon: 'i-lucide-rotate-cw', onSelect: () => runAction(c, 'restart') },
       { label: 'Pausar', icon: 'i-lucide-pause', onSelect: () => runAction(c, 'pause') },
@@ -380,5 +516,170 @@ ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:237
         </div>
       </template>
     </UModal>
+
+    <USlideover v-model:open="detailsOpen" :title="detailsName" :ui="{ content: 'max-w-xl' }">
+      <template #body>
+        <div v-if="detailsLoading" class="flex items-center gap-2 text-muted">
+          <UIcon name="i-lucide-loader-circle" class="animate-spin" /> Carregando…
+        </div>
+
+        <UAlert
+          v-else-if="detailsError"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :description="detailsError"
+        />
+
+        <div v-else-if="details" class="space-y-5 text-sm">
+          <div class="flex flex-wrap items-center gap-2">
+            <UBadge :color="stateColor(details.state)" variant="subtle">{{ details.state }}</UBadge>
+            <code class="text-xs text-muted">{{ shortId(details.id) }}</code>
+          </div>
+
+          <div class="space-y-1">
+            <div class="flex gap-2">
+              <span class="text-muted w-28 shrink-0">Imagem</span>
+              <span class="font-mono break-all">{{ details.image }}</span>
+            </div>
+            <div class="flex gap-2">
+              <span class="text-muted w-28 shrink-0">Comando</span>
+              <span class="font-mono break-all">{{ details.command || '—' }}</span>
+            </div>
+            <div class="flex gap-2">
+              <span class="text-muted w-28 shrink-0">Criado</span>
+              <span>{{ details.created }}</span>
+            </div>
+            <div class="flex gap-2">
+              <span class="text-muted w-28 shrink-0">Restart policy</span>
+              <span>{{ details.restartPolicy }}</span>
+            </div>
+          </div>
+
+          <div v-if="details.ports.length">
+            <p class="font-medium text-highlighted mb-1">Portas</p>
+            <div class="flex flex-wrap gap-1">
+              <UBadge v-for="p in details.ports" :key="p" color="neutral" variant="subtle" class="font-mono">
+                {{ p }}
+              </UBadge>
+            </div>
+          </div>
+
+          <div v-if="details.networks.length">
+            <p class="font-medium text-highlighted mb-1">Redes</p>
+            <div class="space-y-2">
+              <div v-for="n in details.networks" :key="n.name" class="rounded-md border border-default p-2">
+                <p class="font-medium">{{ n.name }}</p>
+                <p class="text-xs text-muted font-mono">
+                  IP {{ n.ipAddress || '—' }} · GW {{ n.gateway || '—' }} · MAC {{ n.macAddress || '—' }}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="details.mounts.length">
+            <p class="font-medium text-highlighted mb-1">Volumes / mounts</p>
+            <div class="space-y-1">
+              <div v-for="(m, i) in details.mounts" :key="i" class="text-xs font-mono break-all">
+                <span class="text-muted">{{ m.typ }}</span>
+                {{ m.source || '(anon)' }} → {{ m.destination }}
+                <span class="text-muted">({{ m.rw ? 'rw' : 'ro' }})</span>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="details.env.length">
+            <p class="font-medium text-highlighted mb-1">Variáveis de ambiente</p>
+            <pre class="p-2 rounded-md bg-elevated text-xs overflow-x-auto max-h-56 overflow-y-auto">{{ details.env.join('\n') }}</pre>
+          </div>
+
+          <div v-if="details.labels.length">
+            <p class="font-medium text-highlighted mb-1">Labels</p>
+            <div class="space-y-0.5">
+              <div v-for="l in details.labels" :key="l.key" class="text-xs font-mono break-all">
+                <span class="text-highlighted">{{ l.key }}</span>
+                <span class="text-muted"> = </span>{{ l.value }}
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+    </USlideover>
+
+    <USlideover
+      v-model:open="logsOpen"
+      :title="`Logs — ${logsName}`"
+      :ui="{ content: 'max-w-3xl' }"
+    >
+      <template #body>
+        <div class="flex flex-col gap-3 h-full">
+          <div class="flex items-center gap-3 flex-wrap">
+            <UInput
+              v-model="logSearch"
+              icon="i-lucide-search"
+              placeholder="Filtrar"
+              size="sm"
+              class="flex-1 min-w-40"
+            />
+            <USwitch v-model="logFollow" label="Follow" size="sm" />
+            <USwitch v-model="logTimestamps" label="Timestamps" size="sm" />
+            <UButton
+              icon="i-lucide-eraser"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              aria-label="Limpar"
+              @click="logLines = []"
+            />
+            <UButton
+              icon="i-lucide-download"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              aria-label="Baixar"
+              :disabled="!logLines.length"
+              @click="downloadLogs"
+            />
+          </div>
+
+          <UAlert
+            v-if="logsError"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-triangle-alert"
+            :description="logsError"
+          />
+
+          <div
+            ref="logBox"
+            class="flex-1 min-h-64 font-mono text-xs bg-elevated rounded-md p-2 overflow-auto whitespace-pre-wrap break-all"
+          >
+            <div
+              v-for="(l, i) in filteredLogLines"
+              :key="i"
+              :class="l.stream === 'stderr' ? 'text-error' : ''"
+            >{{ l.text }}</div>
+            <div v-if="logsBusy && !filteredLogLines.length" class="text-muted">Carregando…</div>
+            <div v-else-if="!filteredLogLines.length" class="text-muted">Sem logs.</div>
+          </div>
+        </div>
+      </template>
+    </USlideover>
+
+    <USlideover
+      v-model:open="terminalOpen"
+      :title="`Terminal — ${terminalName}`"
+      :ui="{ content: 'max-w-3xl', body: 'h-[70vh]' }"
+    >
+      <template #body>
+        <ClientOnly>
+          <AppTerminal
+            v-if="terminalOpen"
+            :container-id="terminalContainerId"
+            :name="terminalName"
+          />
+        </ClientOnly>
+      </template>
+    </USlideover>
   </UApp>
 </template>

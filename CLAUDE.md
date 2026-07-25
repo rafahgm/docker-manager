@@ -74,7 +74,7 @@ ROADMAP.md      # plano de fases do projeto
 - [ ] Validar `pnpm tauri dev` abrindo a janela (requer ambiente gráfico)
 - [ ] CI de build (Windows + Linux)
 
-### Fase 1 — conexão + listagem de containers (concluída, exceto validação real)
+### Fase 1 — conexão + listagem de containers (concluída)
 - [x] Módulo `src-tauri/src/docker.rs`: resolução de endpoint (nativo/rootless/WSL-TCP)
       via `bollard`, `AppState` com o endpoint atual
 - [x] Comandos: `get_endpoint`, `set_endpoint`, `test_connection` (versão do engine),
@@ -88,9 +88,9 @@ ROADMAP.md      # plano de fases do projeto
 - [x] Conexão Windows→WSL via TCP configurada pelo usuário. A UI traz instruções
       (Docker Desktop / `dockerd -H`); o app não altera mais o WSL. Ver "Conexão
       Windows→WSL" abaixo.
-- [ ] Validar contra um daemon Docker real (nativo, rootless e Windows→WSL)
+- [x] Validado contra um daemon Docker real
 
-### Fase 2 — ações de ciclo de vida do container (em andamento)
+### Fase 2 — ações de ciclo de vida do container (concluída)
 - [x] Comandos Rust: `container_action` (start/stop/restart/pause/unpause/kill) e
       `remove_container(force)` em `src-tauri/src/docker.rs`
 - [x] UI: menu de ações por linha (`UDropdownMenu`, contextual ao estado), toasts de
@@ -100,7 +100,21 @@ ROADMAP.md      # plano de fases do projeto
       `@tauri-apps/api/event` e faz refresh com debounce. Watchers antigos são
       superados por um contador de geração (`AppState.generation`)
 - [x] Busca (nome/imagem), filtro por estado e ordenação por coluna na tabela
-- [ ] Validar contra um daemon Docker real
+- [x] Validado contra um daemon Docker real
+
+### Fase 3 — detalhes, logs e terminal (concluída)
+- [x] `inspect_container`: inspect curado (imagem, comando, restart policy, portas,
+      env, mounts, networks, labels). UI em `USlideover` (item "Detalhes")
+- [x] Logs em streaming via `tauri::ipc::Channel`: `stream_logs`/`stop_logs`
+      (sessões canceláveis por id). UI com follow, timestamps, busca, limpar e
+      download (diálogo nativo via `save_text_file`/`rfd`)
+- [x] Terminal interativo (exec/TTY) com **xterm.js** (`app/components/AppTerminal.vue`):
+      `start_terminal` (create_exec + start_exec, TTY), stdin via `terminal_write`
+      (mpsc `tokio` → writer task), stdout via Channel; `terminal_close` encerra a
+      sessão. Só habilitado para containers `running`
+- [x] Validado contra um daemon Docker real
+- [ ] Resize do PTY não está ligado (o exec fica em 80x24; xterm faz `fit` só no
+      lado do cliente) — endurecer depois com `resize_exec`
 
 ## Conexão Windows→WSL (TCP)
 

@@ -15,6 +15,10 @@ pub fn run() {
     .manage(AppState {
       endpoint: Mutex::new(docker::default_endpoint()),
       generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+      log_tasks: Mutex::new(std::collections::HashMap::new()),
+      log_seq: std::sync::atomic::AtomicU64::new(0),
+      exec_inputs: Mutex::new(std::collections::HashMap::new()),
+      exec_seq: std::sync::atomic::AtomicU64::new(0),
     })
     .invoke_handler(tauri::generate_handler![
       ping,
@@ -24,6 +28,13 @@ pub fn run() {
       docker::list_containers,
       docker::container_action,
       docker::remove_container,
+      docker::inspect_container,
+      docker::stream_logs,
+      docker::stop_logs,
+      docker::save_text_file,
+      docker::start_terminal,
+      docker::terminal_write,
+      docker::terminal_close,
       docker::watch_events,
     ])
     .setup(|app| {

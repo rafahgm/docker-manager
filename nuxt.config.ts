@@ -4,7 +4,7 @@ export default defineNuxtConfig({
   devtools: { enabled: true },
 
   modules: ['@nuxt/ui'],
-  css: ['~/assets/css/main.css'],
+  css: ['~/assets/css/main.css', '@xterm/xterm/css/xterm.css'],
 
   // Tauri serves a static SPA — no SSR / Node runtime in the packaged app.
   ssr: false,

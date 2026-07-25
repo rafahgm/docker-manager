@@ -51,18 +51,19 @@ Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
 - Indicador de saúde da conexão (conectado/desconectado/reconexão).
 - ✅ Entregável: lista funcionando em Linux nativo, rootless e Windows→WSL.
 
-### Fase 2 — Ações de ciclo de vida do container ✅ (implementada; falta validar em daemon real)
+### Fase 2 — Ações de ciclo de vida do container ✅ (validada em daemon real)
 - [x] Start / Stop / Restart / Pause / Unpause / Kill / Remove.
 - [x] Confirmações para ações destrutivas (kill/remove); erros claros via toasts.
 - [x] Atualização reativa via Docker events (stream `/events`), não polling.
 - [x] Busca/filtro (nome/imagem, estado) e ordenação por coluna.
 - ✅ Entregável: gerenciamento completo de estado, lista atualiza sozinha.
 
-### Fase 3 — Detalhes, logs e terminal (exec)
-- Painel de detalhes: inspect (env, mounts, networks, portas, labels, restart policy).
-- Logs em streaming (follow, timestamps, busca, limpar, download).
-- Terminal interativo (exec) com xterm.js.
+### Fase 3 — Detalhes, logs e terminal (exec) ✅ (validada em daemon real)
+- [x] Painel de detalhes: inspect (env, mounts, networks, portas, labels, restart policy).
+- [x] Logs em streaming (follow, timestamps, busca, limpar, download).
+- [x] Terminal interativo (exec) com xterm.js.
 - ✅ Entregável: paridade com logs/terminal do Docker Desktop.
+  - Pendência conhecida: resize do PTY (`resize_exec`) ainda não ligado.
 
 ### Fase 4 — Métricas e monitoramento
 - Stats em tempo real (`/stats`): CPU %, memória, rede, disk I/O.
