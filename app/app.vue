@@ -150,6 +150,8 @@ async function onImageRan() {
 const tabs = [
   { label: 'Containers', icon: 'i-lucide-box', slot: 'containers' as const },
   { label: 'Imagens', icon: 'i-lucide-layers', slot: 'images' as const },
+  { label: 'Volumes', icon: 'i-lucide-database', slot: 'volumes' as const },
+  { label: 'Networks', icon: 'i-lucide-network', slot: 'networks' as const },
 ]
 
 // --- Busca, filtro e ordenação ---
@@ -595,6 +597,12 @@ ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:237
         </template>
         <template #images>
           <AppImages @ran="onImageRan" />
+        </template>
+        <template #volumes>
+          <AppVolumes />
+        </template>
+        <template #networks>
+          <AppNetworks />
         </template>
       </UTabs>
     </div>

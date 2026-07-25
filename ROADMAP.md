@@ -74,9 +74,9 @@ Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
 - [x] Run container a partir de imagem (portas, volumes, env, network, restart policy).
 - ✅ Entregável: criar containers pela UI.
 
-### Fase 6 — Volumes e Networks
-- Volumes: listar, criar, inspecionar, remover, prune, ver containers usando.
-- Networks: listar, criar, inspecionar, conectar/desconectar, remover.
+### Fase 6 — Volumes e Networks ✅ (validada em daemon real)
+- [x] Volumes: listar, criar, inspecionar, remover, prune, ver containers usando.
+- [x] Networks: listar, criar, inspecionar, conectar/desconectar, remover, prune.
 
 ### Fase 7 — Docker Compose
 - Detectar/abrir projetos `docker-compose.yml`.

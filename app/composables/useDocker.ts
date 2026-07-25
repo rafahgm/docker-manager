@@ -46,6 +46,39 @@ export interface HistoryLayer {
   tags: string[]
 }
 
+export interface VolumeInfo {
+  name: string
+  driver: string
+  mountpoint: string
+  createdAt: string
+  scope: string
+}
+
+export interface NetworkListItem {
+  id: string
+  name: string
+  driver: string
+  scope: string
+  containers: string[]
+}
+
+export interface NetworkMember {
+  name: string
+  ipv4: string
+  mac: string
+}
+
+export interface NetworkDetails {
+  id: string
+  name: string
+  driver: string
+  scope: string
+  internal: boolean
+  subnet: string
+  gateway: string
+  containers: NetworkMember[]
+}
+
 export interface PortMapping {
   host: string
   container: string
@@ -183,5 +216,23 @@ export function useDocker() {
     tagImage: (id: string, repo: string, tag: string) =>
       invoke<void>('tag_image', { id, repo, tag }),
     runContainer: (config: RunConfig) => invoke<string>('run_container', { config }),
+    listVolumes: () => invoke<VolumeInfo[]>('list_volumes'),
+    createVolume: (name: string, driver: string) =>
+      invoke<void>('create_volume', { name, driver }),
+    removeVolume: (name: string, force: boolean) =>
+      invoke<void>('remove_volume', { name, force }),
+    pruneVolumes: () => invoke<PruneResult>('prune_volumes'),
+    volumeContainers: (volume: string) =>
+      invoke<string[]>('volume_containers', { volume }),
+    listNetworks: () => invoke<NetworkListItem[]>('list_networks'),
+    inspectNetwork: (id: string) => invoke<NetworkDetails>('inspect_network', { id }),
+    createNetwork: (name: string, driver: string) =>
+      invoke<void>('create_network', { name, driver }),
+    removeNetwork: (id: string) => invoke<void>('remove_network', { id }),
+    connectNetwork: (network: string, container: string) =>
+      invoke<void>('connect_network', { network, container }),
+    disconnectNetwork: (network: string, container: string) =>
+      invoke<void>('disconnect_network', { network, container }),
+    pruneNetworks: () => invoke<PruneResult>('prune_networks'),
   }
 }

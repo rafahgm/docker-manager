@@ -140,6 +140,17 @@ ROADMAP.md      # plano de fases do projeto
 - [x] Util compartilhado `app/utils/format.ts` (`formatBytes`, `shortId`)
 - [x] Validado contra um daemon Docker real
 
+### Fase 6 — volumes e networks (concluída)
+- [x] Volumes (Rust): `list_volumes`, `create_volume`, `remove_volume(force)`,
+      `prune_volumes`, `volume_containers` (containers usando). UI em
+      `app/components/AppVolumes.vue` (tabela, criar, remover, prune, detalhes)
+- [x] Networks (Rust): `list_networks`, `inspect_network` (subnet/gateway/membros),
+      `create_network`, `remove_network`, `connect_network`, `disconnect_network`,
+      `prune_networks`. UI em `app/components/AppNetworks.vue` (tabela, criar, remover,
+      prune, detalhes com conectar/desconectar; networks built-in não removíveis)
+- [x] Abas Volumes e Networks adicionadas ao `UTabs` em `app.vue`
+- [x] Validado contra um daemon Docker real
+
 ## Conexão Windows→WSL (TCP)
 
 No Windows o app conecta ao Docker do WSL por TCP em `tcp://localhost:2375`. A

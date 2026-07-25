@@ -20,8 +20,15 @@ use bollard::image::{
     CreateImageOptions, ListImagesOptions, PruneImagesOptions, RemoveImageOptions,
     SearchImagesOptions, TagImageOptions,
 };
-use bollard::models::{HostConfig, PortBinding, PortTypeEnum, RestartPolicy, RestartPolicyNameEnum};
+use bollard::models::{
+    EndpointSettings, HostConfig, PortBinding, PortTypeEnum, RestartPolicy, RestartPolicyNameEnum,
+};
+use bollard::network::{
+    ConnectNetworkOptions, CreateNetworkOptions, DisconnectNetworkOptions, InspectNetworkOptions,
+    ListNetworksOptions,
+};
 use bollard::system::EventsOptions;
+use bollard::volume::{CreateVolumeOptions, ListVolumesOptions, RemoveVolumeOptions};
 use bollard::Docker;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -530,6 +537,300 @@ pub async fn run_container(
         .map_err(|e| e.to_string())?;
 
     Ok(created.id)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeInfo {
+    pub name: String,
+    pub driver: String,
+    pub mountpoint: String,
+    pub created_at: String,
+    pub scope: String,
+}
+
+/// List local volumes.
+#[tauri::command]
+pub async fn list_volumes(state: tauri::State<'_, AppState>) -> Result<Vec<VolumeInfo>, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let res = docker
+        .list_volumes(None::<ListVolumesOptions<String>>)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(res
+        .volumes
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| VolumeInfo {
+            name: v.name,
+            driver: v.driver,
+            mountpoint: v.mountpoint,
+            created_at: v.created_at.unwrap_or_default(),
+            scope: v.scope.map(|s| enum_str(&s)).unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// Create a named volume (defaults to the `local` driver).
+#[tauri::command]
+pub async fn create_volume(
+    name: String,
+    driver: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    docker
+        .create_volume(CreateVolumeOptions {
+            name,
+            driver: if driver.is_empty() { "local".to_string() } else { driver },
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Remove a volume. `force` removes it even if referenced.
+#[tauri::command]
+pub async fn remove_volume(
+    name: String,
+    force: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    docker
+        .remove_volume(&name, Some(RemoveVolumeOptions { force }))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Prune unused volumes.
+#[tauri::command]
+pub async fn prune_volumes(state: tauri::State<'_, AppState>) -> Result<PruneResult, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let res = docker
+        .prune_volumes(None::<bollard::volume::PruneVolumesOptions<String>>)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(PruneResult {
+        deleted: res.volumes_deleted.map(|v| v.len() as u64).unwrap_or(0),
+        space_reclaimed: res.space_reclaimed.unwrap_or(0),
+    })
+}
+
+/// Names of containers currently using `volume`.
+#[tauri::command]
+pub async fn volume_containers(
+    volume: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let mut filters = HashMap::new();
+    filters.insert("volume".to_string(), vec![volume]);
+    let opts = ListContainersOptions {
+        all: true,
+        filters,
+        ..Default::default()
+    };
+    let containers = docker.list_containers(Some(opts)).await.map_err(|e| e.to_string())?;
+
+    Ok(containers
+        .into_iter()
+        .filter_map(|c| {
+            c.names
+                .and_then(|n| n.into_iter().next())
+                .map(|n| n.trim_start_matches('/').to_string())
+        })
+        .collect())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkListItem {
+    pub id: String,
+    pub name: String,
+    pub driver: String,
+    pub scope: String,
+    pub containers: Vec<String>,
+}
+
+/// List networks.
+#[tauri::command]
+pub async fn list_networks(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<NetworkListItem>, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let nets = docker
+        .list_networks(None::<ListNetworksOptions<String>>)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(nets
+        .into_iter()
+        .map(|n| NetworkListItem {
+            id: n.id.unwrap_or_default(),
+            name: n.name.unwrap_or_default(),
+            driver: n.driver.unwrap_or_default(),
+            scope: n.scope.unwrap_or_default(),
+            containers: n
+                .containers
+                .map(|c| c.into_values().filter_map(|m| m.name).collect())
+                .unwrap_or_default(),
+        })
+        .collect())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkMember {
+    pub name: String,
+    pub ipv4: String,
+    pub mac: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDetails {
+    pub id: String,
+    pub name: String,
+    pub driver: String,
+    pub scope: String,
+    pub internal: bool,
+    pub subnet: String,
+    pub gateway: String,
+    pub containers: Vec<NetworkMember>,
+}
+
+/// Inspect a network: IPAM subnet/gateway and connected containers.
+#[tauri::command]
+pub async fn inspect_network(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<NetworkDetails, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let n = docker
+        .inspect_network(&id, None::<InspectNetworkOptions<String>>)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let (subnet, gateway) = n
+        .ipam
+        .and_then(|i| i.config)
+        .and_then(|cfgs| cfgs.into_iter().next())
+        .map(|c| (c.subnet.unwrap_or_default(), c.gateway.unwrap_or_default()))
+        .unwrap_or_default();
+
+    let containers = n
+        .containers
+        .unwrap_or_default()
+        .into_values()
+        .map(|m| NetworkMember {
+            name: m.name.unwrap_or_default(),
+            ipv4: m.ipv4_address.unwrap_or_default(),
+            mac: m.mac_address.unwrap_or_default(),
+        })
+        .collect();
+
+    Ok(NetworkDetails {
+        id: n.id.unwrap_or_default(),
+        name: n.name.unwrap_or_default(),
+        driver: n.driver.unwrap_or_default(),
+        scope: n.scope.unwrap_or_default(),
+        internal: n.internal.unwrap_or(false),
+        subnet,
+        gateway,
+        containers,
+    })
+}
+
+/// Create a network (defaults to the `bridge` driver).
+#[tauri::command]
+pub async fn create_network(
+    name: String,
+    driver: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    docker
+        .create_network(CreateNetworkOptions {
+            name,
+            driver: if driver.is_empty() { "bridge".to_string() } else { driver },
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Remove a network.
+#[tauri::command]
+pub async fn remove_network(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    docker.remove_network(&id).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Connect a container to a network.
+#[tauri::command]
+pub async fn connect_network(
+    network: String,
+    container: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    docker
+        .connect_network(
+            &network,
+            ConnectNetworkOptions {
+                container,
+                endpoint_config: EndpointSettings::default(),
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Disconnect a container from a network.
+#[tauri::command]
+pub async fn disconnect_network(
+    network: String,
+    container: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    docker
+        .disconnect_network(
+            &network,
+            DisconnectNetworkOptions {
+                container,
+                force: false,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Prune unused networks.
+#[tauri::command]
+pub async fn prune_networks(state: tauri::State<'_, AppState>) -> Result<PruneResult, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let res = docker
+        .prune_networks(None::<bollard::network::PruneNetworksOptions<String>>)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(PruneResult {
+        deleted: res.networks_deleted.map(|v| v.len() as u64).unwrap_or(0),
+        space_reclaimed: 0,
+    })
 }
 
 /// Non-destructive lifecycle actions on a container. Destructive removal lives in
