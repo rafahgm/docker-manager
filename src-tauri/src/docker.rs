@@ -33,6 +33,7 @@ use bollard::Docker;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
@@ -49,6 +50,8 @@ pub struct AppState {
     /// Same idea for the stats watchers, which restart whenever the running set
     /// changes.
     pub stats_gen: Arc<AtomicU64>,
+    /// Supersedes the aggregated stack-log streams (one viewer at a time).
+    pub stack_log_gen: Arc<AtomicU64>,
     /// Running log-stream tasks, keyed by session id, so they can be aborted.
     pub log_tasks: Mutex<HashMap<u64, tauri::async_runtime::JoinHandle<()>>>,
     /// Monotonic source of log-stream session ids.
@@ -831,6 +834,269 @@ pub async fn prune_networks(state: tauri::State<'_, AppState>) -> Result<PruneRe
         deleted: res.networks_deleted.map(|v| v.len() as u64).unwrap_or(0),
         space_reclaimed: 0,
     })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StackService {
+    pub service: String,
+    pub id: String,
+    pub name: String,
+    pub state: String,
+    pub status: String,
+    pub image: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StackInfo {
+    pub project: String,
+    pub working_dir: String,
+    pub config_files: Vec<String>,
+    pub services: Vec<StackService>,
+}
+
+/// Discover Compose stacks by grouping containers via the
+/// `com.docker.compose.project` label.
+#[tauri::command]
+pub async fn list_stacks(state: tauri::State<'_, AppState>) -> Result<Vec<StackInfo>, String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let opts = ListContainersOptions::<String> {
+        all: true,
+        ..Default::default()
+    };
+    let containers = docker.list_containers(Some(opts)).await.map_err(|e| e.to_string())?;
+
+    let mut map: HashMap<String, StackInfo> = HashMap::new();
+    for c in containers {
+        let labels = c.labels.unwrap_or_default();
+        let project = match labels.get("com.docker.compose.project") {
+            Some(p) => p.clone(),
+            None => continue,
+        };
+
+        let entry = map.entry(project.clone()).or_insert_with(|| StackInfo {
+            project: project.clone(),
+            working_dir: labels
+                .get("com.docker.compose.project.working_dir")
+                .cloned()
+                .unwrap_or_default(),
+            config_files: labels
+                .get("com.docker.compose.project.config_files")
+                .map(|s| s.split(',').map(|x| x.trim().to_string()).collect())
+                .unwrap_or_default(),
+            services: vec![],
+        });
+
+        let name = c
+            .names
+            .as_ref()
+            .and_then(|n| n.first())
+            .map(|n| n.trim_start_matches('/').to_string())
+            .unwrap_or_default();
+
+        entry.services.push(StackService {
+            service: labels.get("com.docker.compose.service").cloned().unwrap_or_default(),
+            id: c.id.unwrap_or_default(),
+            name,
+            state: c.state.unwrap_or_default(),
+            status: c.status.unwrap_or_default(),
+            image: c.image.unwrap_or_default(),
+        });
+    }
+
+    let mut stacks: Vec<StackInfo> = map.into_values().collect();
+    stacks.sort_by(|a, b| a.project.cmp(&b.project));
+    for s in &mut stacks {
+        s.services.sort_by(|a, b| a.service.cmp(&b.service));
+    }
+    Ok(stacks)
+}
+
+/// Start / stop / restart every container of a Compose project (bollard — no CLI).
+#[tauri::command]
+pub async fn stack_lifecycle(
+    project: String,
+    action: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let docker = connect(&current_endpoint(&state)).await?;
+    let mut filters = HashMap::new();
+    filters.insert(
+        "label".to_string(),
+        vec![format!("com.docker.compose.project={project}")],
+    );
+    let opts = ListContainersOptions {
+        all: true,
+        filters,
+        ..Default::default()
+    };
+    let containers = docker.list_containers(Some(opts)).await.map_err(|e| e.to_string())?;
+
+    for c in containers {
+        let Some(id) = c.id else { continue };
+        match action.as_str() {
+            "start" => docker
+                .start_container(&id, None::<StartContainerOptions<String>>)
+                .await
+                .map_err(|e| e.to_string())?,
+            "stop" => docker.stop_container(&id, None).await.map_err(|e| e.to_string())?,
+            "restart" => docker
+                .restart_container(&id, None)
+                .await
+                .map_err(|e| e.to_string())?,
+            other => return Err(format!("ação desconhecida: {other}")),
+        }
+    }
+    Ok(())
+}
+
+/// Run `docker compose <action>` for a project, pointing the CLI at the current
+/// endpoint via `DOCKER_HOST`. Requires the Docker CLI (with the compose plugin).
+fn run_compose(
+    endpoint: &str,
+    project: &str,
+    working_dir: &str,
+    config_files: &[String],
+    action: &[&str],
+) -> Result<String, String> {
+    let mut cmd = Command::new("docker");
+    cmd.arg("compose").arg("-p").arg(project);
+    for f in config_files {
+        if !f.is_empty() {
+            cmd.arg("-f").arg(f);
+        }
+    }
+    cmd.args(action);
+    if !working_dir.is_empty() {
+        cmd.current_dir(working_dir);
+    }
+    cmd.env("DOCKER_HOST", endpoint);
+
+    let out = cmd.output().map_err(|e| {
+        format!("não foi possível executar `docker compose` (a CLI do Docker está instalada e no PATH?): {e}")
+    })?;
+
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            format!("docker compose falhou (exit {:?})", out.status.code())
+        } else {
+            err
+        })
+    }
+}
+
+/// `docker compose up -d` for a stack (recreates from the compose file).
+#[tauri::command]
+pub async fn compose_up(
+    project: String,
+    working_dir: String,
+    config_files: Vec<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    let endpoint = current_endpoint(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        run_compose(&endpoint, &project, &working_dir, &config_files, &["up", "-d"])
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Stream aggregated logs for every container of a Compose project, prefixing
+/// each line with its service name. Superseded by the next call (or `stop_stack_logs`).
+#[tauri::command]
+pub async fn stream_stack_logs(
+    project: String,
+    on_log: Channel<LogChunk>,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let generation = state.stack_log_gen.clone();
+    let my_gen = generation.fetch_add(1, Ordering::SeqCst) + 1;
+
+    let docker = connect(&current_endpoint(&state)).await?;
+    let mut filters = HashMap::new();
+    filters.insert(
+        "label".to_string(),
+        vec![format!("com.docker.compose.project={project}")],
+    );
+    let opts = ListContainersOptions {
+        all: true,
+        filters,
+        ..Default::default()
+    };
+    let containers = docker.list_containers(Some(opts)).await.map_err(|e| e.to_string())?;
+
+    let endpoint = current_endpoint(&state);
+    for c in containers {
+        let Some(id) = c.id else { continue };
+        let service = c
+            .labels
+            .and_then(|l| l.get("com.docker.compose.service").cloned())
+            .unwrap_or_default();
+        let docker = connect(&endpoint).await?;
+        let on_log = on_log.clone();
+        let generation = generation.clone();
+
+        tauri::async_runtime::spawn(async move {
+            let opts = LogsOptions::<String> {
+                follow: true,
+                stdout: true,
+                stderr: true,
+                timestamps: false,
+                tail: "100".to_string(),
+                ..Default::default()
+            };
+            let mut stream = docker.logs(&id, Some(opts));
+            while let Some(item) = stream.next().await {
+                if generation.load(Ordering::SeqCst) != my_gen {
+                    break;
+                }
+                let Ok(out) = item else { break };
+                let (stream_name, bytes) = match out {
+                    LogOutput::StdErr { message } => ("stderr", message),
+                    LogOutput::StdOut { message } => ("stdout", message),
+                    LogOutput::Console { message } => ("stdout", message),
+                    LogOutput::StdIn { message } => ("stdin", message),
+                };
+                let line = String::from_utf8_lossy(&bytes);
+                let chunk = LogChunk {
+                    stream: stream_name.to_string(),
+                    text: format!("{service} | {}", line.trim_end_matches('\n')),
+                };
+                if on_log.send(chunk).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    Ok(())
+}
+
+/// Stop the aggregated stack-log streams.
+#[tauri::command]
+pub async fn stop_stack_logs(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.stack_log_gen.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+}
+
+/// `docker compose down` for a stack.
+#[tauri::command]
+pub async fn compose_down(
+    project: String,
+    working_dir: String,
+    config_files: Vec<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    let endpoint = current_endpoint(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        run_compose(&endpoint, &project, &working_dir, &config_files, &["down"])
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Non-destructive lifecycle actions on a container. Destructive removal lives in

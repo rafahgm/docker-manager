@@ -151,6 +151,19 @@ ROADMAP.md      # plano de fases do projeto
 - [x] Abas Volumes e Networks adicionadas ao `UTabs` em `app.vue`
 - [x] Validado contra um daemon Docker real
 
+### Fase 7 — Docker Compose (concluída)
+- [x] `list_stacks`: agrupa containers pela label `com.docker.compose.project`
+      (working_dir/config_files/service via labels); status por serviço
+- [x] `stack_lifecycle(project, action)`: start/stop/restart em todos os containers
+      da stack via bollard (sem CLI)
+- [x] `compose_up`/`compose_down`: shell para `docker compose` (cwd = working_dir,
+      `-f` por config file, `DOCKER_HOST` = endpoint atual). **Requer a CLI do Docker
+      com o plugin compose no PATH.**
+- [x] `stream_stack_logs`/`stop_stack_logs`: logs agregados por stack (um stream por
+      container, prefixados com o serviço), superados por `stack_log_gen`
+- [x] UI `app/components/AppStacks.vue` + aba Compose; viewer de logs agregados
+- [x] Validado contra um daemon Docker real
+
 ## Conexão Windows→WSL (TCP)
 
 No Windows o app conecta ao Docker do WSL por TCP em `tcp://localhost:2375`. A

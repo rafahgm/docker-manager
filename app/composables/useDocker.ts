@@ -54,6 +54,22 @@ export interface VolumeInfo {
   scope: string
 }
 
+export interface StackService {
+  service: string
+  id: string
+  name: string
+  state: string
+  status: string
+  image: string
+}
+
+export interface StackInfo {
+  project: string
+  workingDir: string
+  configFiles: string[]
+  services: StackService[]
+}
+
 export interface NetworkListItem {
   id: string
   name: string
@@ -234,5 +250,18 @@ export function useDocker() {
     disconnectNetwork: (network: string, container: string) =>
       invoke<void>('disconnect_network', { network, container }),
     pruneNetworks: () => invoke<PruneResult>('prune_networks'),
+    listStacks: () => invoke<StackInfo[]>('list_stacks'),
+    stackLifecycle: (project: string, action: 'start' | 'stop' | 'restart') =>
+      invoke<void>('stack_lifecycle', { project, action }),
+    composeUp: (project: string, workingDir: string, configFiles: string[]) =>
+      invoke<string>('compose_up', { project, workingDir, configFiles }),
+    composeDown: (project: string, workingDir: string, configFiles: string[]) =>
+      invoke<string>('compose_down', { project, workingDir, configFiles }),
+    streamStackLogs: (project: string, onLog: (chunk: LogChunk) => void) => {
+      const channel = new Channel<LogChunk>()
+      channel.onmessage = onLog
+      return invoke<void>('stream_stack_logs', { project, onLog: channel })
+    },
+    stopStackLogs: () => invoke<void>('stop_stack_logs'),
   }
 }

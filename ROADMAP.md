@@ -78,11 +78,12 @@ Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
 - [x] Volumes: listar, criar, inspecionar, remover, prune, ver containers usando.
 - [x] Networks: listar, criar, inspecionar, conectar/desconectar, remover, prune.
 
-### Fase 7 — Docker Compose
-- Detectar/abrir projetos `docker-compose.yml`.
-- Up / down / start / stop / restart por stack (label `com.docker.compose.project`).
-- Logs agregados; status por serviço.
+### Fase 7 — Docker Compose ✅ (validada em daemon real)
+- [x] Detectar stacks pela label `com.docker.compose.project`.
+- [x] Up / down (CLI `docker compose`) e start / stop / restart por stack (bollard).
+- [x] Logs agregados; status por serviço.
 - ✅ Entregável: gerenciamento de stacks Compose.
+  - Nota: up/down exigem a CLI do Docker (plugin compose) no PATH.
 
 ### Fase 8 — Polimento e paridade final
 - Multi-contexto / múltiplas conexões (trocar entre WSL, remoto, rootless).

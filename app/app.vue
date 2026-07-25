@@ -152,6 +152,7 @@ const tabs = [
   { label: 'Imagens', icon: 'i-lucide-layers', slot: 'images' as const },
   { label: 'Volumes', icon: 'i-lucide-database', slot: 'volumes' as const },
   { label: 'Networks', icon: 'i-lucide-network', slot: 'networks' as const },
+  { label: 'Compose', icon: 'i-lucide-layers-3', slot: 'stacks' as const },
 ]
 
 // --- Busca, filtro e ordenação ---
@@ -603,6 +604,9 @@ ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:237
         </template>
         <template #networks>
           <AppNetworks />
+        </template>
+        <template #stacks>
+          <AppStacks />
         </template>
       </UTabs>
     </div>
