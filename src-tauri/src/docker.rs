@@ -14,7 +14,7 @@ use bollard::container::{
     InspectContainerOptions, KillContainerOptions, ListContainersOptions, LogOutput, LogsOptions,
     RemoveContainerOptions, StartContainerOptions,
 };
-use bollard::exec::{CreateExecOptions, StartExecResults};
+use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecResults};
 use bollard::models::PortTypeEnum;
 use bollard::system::EventsOptions;
 use bollard::Docker;
@@ -38,10 +38,16 @@ pub struct AppState {
     pub log_tasks: Mutex<HashMap<u64, tauri::async_runtime::JoinHandle<()>>>,
     /// Monotonic source of log-stream session ids.
     pub log_seq: AtomicU64,
-    /// stdin senders for live exec/terminal sessions, keyed by session id.
-    pub exec_inputs: Mutex<HashMap<u64, UnboundedSender<Vec<u8>>>>,
+    /// Live exec/terminal sessions, keyed by session id.
+    pub exec_sessions: Mutex<HashMap<u64, ExecSession>>,
     /// Monotonic source of exec/terminal session ids.
     pub exec_seq: AtomicU64,
+}
+
+/// A live interactive exec: its stdin sender and the exec id (for resize).
+pub struct ExecSession {
+    pub stdin: UnboundedSender<Vec<u8>>,
+    pub exec_id: String,
 }
 
 /// Best-effort default endpoint for the current platform.
@@ -551,7 +557,13 @@ pub async fn start_terminal(
     match started {
         StartExecResults::Attached { mut output, mut input } => {
             let (tx, mut rx) = unbounded_channel::<Vec<u8>>();
-            state.exec_inputs.lock().unwrap().insert(session, tx);
+            state.exec_sessions.lock().unwrap().insert(
+                session,
+                ExecSession {
+                    stdin: tx,
+                    exec_id: exec.id.clone(),
+                },
+            );
 
             // stdin: forward bytes from `terminal_write` into the exec. Dropping the
             // sender (terminal_close) ends this loop and closes stdin.
@@ -589,9 +601,38 @@ pub async fn terminal_write(
     data: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    if let Some(tx) = state.exec_inputs.lock().unwrap().get(&session) {
-        tx.send(data.into_bytes()).map_err(|e| e.to_string())?;
+    if let Some(sess) = state.exec_sessions.lock().unwrap().get(&session) {
+        sess.stdin.send(data.into_bytes()).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+/// Resize the TTY of a running terminal session so full-screen apps (vim, htop,
+/// less) render correctly.
+#[tauri::command]
+pub async fn resize_terminal(
+    session: u64,
+    rows: u16,
+    cols: u16,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let exec_id = match state.exec_sessions.lock().unwrap().get(&session) {
+        Some(sess) => sess.exec_id.clone(),
+        None => return Ok(()),
+    };
+
+    let endpoint = current_endpoint(&state);
+    let docker = connect(&endpoint).await?;
+    docker
+        .resize_exec(
+            &exec_id,
+            ResizeExecOptions {
+                height: rows,
+                width: cols,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -599,7 +640,7 @@ pub async fn terminal_write(
 /// closes the exec, which in turn ends the output stream.
 #[tauri::command]
 pub async fn terminal_close(session: u64, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    state.exec_inputs.lock().unwrap().remove(&session);
+    state.exec_sessions.lock().unwrap().remove(&session);
     Ok(())
 }
 

@@ -61,9 +61,8 @@ Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
 ### Fase 3 — Detalhes, logs e terminal (exec) ✅ (validada em daemon real)
 - [x] Painel de detalhes: inspect (env, mounts, networks, portas, labels, restart policy).
 - [x] Logs em streaming (follow, timestamps, busca, limpar, download).
-- [x] Terminal interativo (exec) com xterm.js.
+- [x] Terminal interativo (exec) com xterm.js, com resize do PTY (`resize_exec`).
 - ✅ Entregável: paridade com logs/terminal do Docker Desktop.
-  - Pendência conhecida: resize do PTY (`resize_exec`) ainda não ligado.
 
 ### Fase 4 — Métricas e monitoramento
 - Stats em tempo real (`/stats`): CPU %, memória, rede, disk I/O.

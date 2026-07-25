@@ -12,6 +12,17 @@ let term: Terminal | null = null
 let fit: FitAddon | null = null
 let session: number | null = null
 let resizeObserver: ResizeObserver | null = null
+let resizeTimer: ReturnType<typeof setTimeout> | null = null
+
+// Fit xterm to its container and push the new dimensions to the PTY, so
+// full-screen apps (vim, htop) wrap correctly. Debounced against observer bursts.
+function syncSize() {
+  if (resizeTimer) clearTimeout(resizeTimer)
+  resizeTimer = setTimeout(() => {
+    fit?.fit()
+    if (session != null && term) docker.resizeTerminal(session, term.rows, term.cols)
+  }, 100)
+}
 
 onMounted(async () => {
   term = new Terminal({
@@ -37,16 +48,19 @@ onMounted(async () => {
       ['/bin/sh', '-c', 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'],
       (bytes) => term?.write(bytes),
     )
+    // Sync the PTY to the current xterm size now that the session exists.
+    if (term) docker.resizeTerminal(session, term.rows, term.cols)
   } catch (e) {
     shellError.value = String(e)
   }
 
-  resizeObserver = new ResizeObserver(() => fit?.fit())
+  resizeObserver = new ResizeObserver(() => syncSize())
   resizeObserver.observe(el.value!)
   term.focus()
 })
 
 onBeforeUnmount(async () => {
+  if (resizeTimer) clearTimeout(resizeTimer)
   resizeObserver?.disconnect()
   if (session != null) await docker.terminalClose(session)
   term?.dispose()

@@ -17,7 +17,7 @@ pub fn run() {
       generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
       log_tasks: Mutex::new(std::collections::HashMap::new()),
       log_seq: std::sync::atomic::AtomicU64::new(0),
-      exec_inputs: Mutex::new(std::collections::HashMap::new()),
+      exec_sessions: Mutex::new(std::collections::HashMap::new()),
       exec_seq: std::sync::atomic::AtomicU64::new(0),
     })
     .invoke_handler(tauri::generate_handler![
@@ -34,6 +34,7 @@ pub fn run() {
       docker::save_text_file,
       docker::start_terminal,
       docker::terminal_write,
+      docker::resize_terminal,
       docker::terminal_close,
       docker::watch_events,
     ])

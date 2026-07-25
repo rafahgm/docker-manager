@@ -112,9 +112,10 @@ ROADMAP.md      # plano de fases do projeto
       `start_terminal` (create_exec + start_exec, TTY), stdin via `terminal_write`
       (mpsc `tokio` → writer task), stdout via Channel; `terminal_close` encerra a
       sessão. Só habilitado para containers `running`
+- [x] Resize do PTY ligado: `resize_terminal` (via `resize_exec`) sincroniza o TTY
+      com o `fit` do xterm (inicial + `ResizeObserver` com debounce). A sessão guarda
+      o `exec_id` em `AppState.exec_sessions` para isso
 - [x] Validado contra um daemon Docker real
-- [ ] Resize do PTY não está ligado (o exec fica em 80x24; xterm faz `fit` só no
-      lado do cliente) — endurecer depois com `resize_exec`
 
 ## Conexão Windows→WSL (TCP)
 

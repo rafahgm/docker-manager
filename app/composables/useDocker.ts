@@ -16,6 +16,7 @@ export interface LogChunk {
   text: string
 }
 
+
 export interface KeyVal {
   key: string
   value: string
@@ -96,6 +97,8 @@ export function useDocker() {
     },
     terminalWrite: (session: number, data: string) =>
       invoke<void>('terminal_write', { session, data }),
+    resizeTerminal: (session: number, rows: number, cols: number) =>
+      invoke<void>('resize_terminal', { session, rows, cols }),
     terminalClose: (session: number) => invoke<void>('terminal_close', { session }),
     watchEvents: () => invoke<void>('watch_events'),
   }
