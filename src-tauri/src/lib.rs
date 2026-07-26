@@ -64,6 +64,8 @@ pub fn run() {
       docker::stack_lifecycle,
       docker::compose_up,
       docker::compose_down,
+      docker::pick_compose_file,
+      docker::compose_project_name,
       docker::stream_stack_logs,
       docker::stop_stack_logs,
       docker::system_df,

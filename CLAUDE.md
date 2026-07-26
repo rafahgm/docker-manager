@@ -164,6 +164,20 @@ ROADMAP.md      # plano de fases do projeto
 - [x] UI `app/components/AppStacks.vue` + aba Compose; viewer de logs agregados
 - [x] Validado contra um daemon Docker real
 
+### Grupos de projetos Compose (extra, pós-Fase 7)
+Orquestra vários projetos docker-compose como um só (ex.: um produto + seus
+serviços dependentes), respeitando ordem de dependência.
+- [x] `stream_stack_logs(projects: Vec<String>)`: logs agregados de **N** projetos
+      (prefixo `projeto/serviço` quando há mais de um)
+- [x] `pick_compose_file`: diálogo nativo (`rfd`) para um `docker-compose.yml`,
+      permitindo incluir projetos ainda sem containers
+- [x] `compose_project_name`: resolve o nome via `docker compose config --format json`
+- [x] UI: grupos persistidos em `localStorage` (`dm.composeGroups`) no `AppStacks.vue`.
+      Card por grupo com status agregado e Up/Down/Start/Stop/Restart/Logs percorrendo
+      os membros; **ordem importa** (up/start na ordem, down/stop reverso), membros
+      reordenáveis (↑↓). Adicionar membro de stack detectada ou via arquivo
+- [x] Validado contra um daemon Docker real
+
 ### Fase 8 — polimento e paridade final (em andamento)
 - [x] Tema claro/escuro (`useColorMode`) com botão no cabeçalho
 - [x] Multi-contexto: conexões salvas (nome + endpoint) em `localStorage`

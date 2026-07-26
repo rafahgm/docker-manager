@@ -1008,72 +1008,81 @@ pub async fn compose_up(
     .map_err(|e| e.to_string())?
 }
 
-/// Stream aggregated logs for every container of a Compose project, prefixing
-/// each line with its service name. Superseded by the next call (or `stop_stack_logs`).
+/// Stream aggregated logs for every container of one or more Compose projects,
+/// prefixing each line with its service (and project, when more than one — used by
+/// groups). Superseded by the next call (or `stop_stack_logs`).
 #[tauri::command]
 pub async fn stream_stack_logs(
-    project: String,
+    projects: Vec<String>,
     on_log: Channel<LogChunk>,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     let generation = state.stack_log_gen.clone();
     let my_gen = generation.fetch_add(1, Ordering::SeqCst) + 1;
-
-    let docker = connect(&current_endpoint(&state)).await?;
-    let mut filters = HashMap::new();
-    filters.insert(
-        "label".to_string(),
-        vec![format!("com.docker.compose.project={project}")],
-    );
-    let opts = ListContainersOptions {
-        all: true,
-        filters,
-        ..Default::default()
-    };
-    let containers = docker.list_containers(Some(opts)).await.map_err(|e| e.to_string())?;
-
     let endpoint = current_endpoint(&state);
-    for c in containers {
-        let Some(id) = c.id else { continue };
-        let service = c
-            .labels
-            .and_then(|l| l.get("com.docker.compose.service").cloned())
-            .unwrap_or_default();
-        let docker = connect(&endpoint).await?;
-        let on_log = on_log.clone();
-        let generation = generation.clone();
+    let multi = projects.len() > 1;
 
-        tauri::async_runtime::spawn(async move {
-            let opts = LogsOptions::<String> {
-                follow: true,
-                stdout: true,
-                stderr: true,
-                timestamps: false,
-                tail: "100".to_string(),
-                ..Default::default()
+    let lister = connect(&endpoint).await?;
+    for project in projects {
+        let mut filters = HashMap::new();
+        filters.insert(
+            "label".to_string(),
+            vec![format!("com.docker.compose.project={project}")],
+        );
+        let opts = ListContainersOptions {
+            all: true,
+            filters,
+            ..Default::default()
+        };
+        let containers = lister.list_containers(Some(opts)).await.map_err(|e| e.to_string())?;
+
+        for c in containers {
+            let Some(id) = c.id else { continue };
+            let service = c
+                .labels
+                .and_then(|l| l.get("com.docker.compose.service").cloned())
+                .unwrap_or_default();
+            let prefix = if multi {
+                format!("{project}/{service}")
+            } else {
+                service
             };
-            let mut stream = docker.logs(&id, Some(opts));
-            while let Some(item) = stream.next().await {
-                if generation.load(Ordering::SeqCst) != my_gen {
-                    break;
-                }
-                let Ok(out) = item else { break };
-                let (stream_name, bytes) = match out {
-                    LogOutput::StdErr { message } => ("stderr", message),
-                    LogOutput::StdOut { message } => ("stdout", message),
-                    LogOutput::Console { message } => ("stdout", message),
-                    LogOutput::StdIn { message } => ("stdin", message),
+            let docker = connect(&endpoint).await?;
+            let on_log = on_log.clone();
+            let generation = generation.clone();
+
+            tauri::async_runtime::spawn(async move {
+                let opts = LogsOptions::<String> {
+                    follow: true,
+                    stdout: true,
+                    stderr: true,
+                    timestamps: false,
+                    tail: "100".to_string(),
+                    ..Default::default()
                 };
-                let line = String::from_utf8_lossy(&bytes);
-                let chunk = LogChunk {
-                    stream: stream_name.to_string(),
-                    text: format!("{service} | {}", line.trim_end_matches('\n')),
-                };
-                if on_log.send(chunk).is_err() {
-                    break;
+                let mut stream = docker.logs(&id, Some(opts));
+                while let Some(item) = stream.next().await {
+                    if generation.load(Ordering::SeqCst) != my_gen {
+                        break;
+                    }
+                    let Ok(out) = item else { break };
+                    let (stream_name, bytes) = match out {
+                        LogOutput::StdErr { message } => ("stderr", message),
+                        LogOutput::StdOut { message } => ("stdout", message),
+                        LogOutput::Console { message } => ("stdout", message),
+                        LogOutput::StdIn { message } => ("stdin", message),
+                    };
+                    let line = String::from_utf8_lossy(&bytes);
+                    let chunk = LogChunk {
+                        stream: stream_name.to_string(),
+                        text: format!("{prefix} | {}", line.trim_end_matches('\n')),
+                    };
+                    if on_log.send(chunk).is_err() {
+                        break;
+                    }
                 }
-            }
-        });
+            });
+        }
     }
 
     Ok(())
@@ -1097,6 +1106,75 @@ pub async fn compose_down(
     let endpoint = current_endpoint(&state);
     tauri::async_runtime::spawn_blocking(move || {
         run_compose(&endpoint, &project, &working_dir, &config_files, &["down"])
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedCompose {
+    pub config_file: String,
+    pub working_dir: String,
+}
+
+/// Native picker for a compose file. Returns its path and parent directory, so a
+/// project can be added to a group even before it has any containers.
+#[tauri::command]
+pub async fn pick_compose_file() -> Result<Option<PickedCompose>, String> {
+    let path = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("Compose", &["yml", "yaml"])
+            .set_title("Selecione o docker-compose.yml")
+            .pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(path.map(|p| PickedCompose {
+        working_dir: p
+            .parent()
+            .map(|d| d.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        config_file: p.to_string_lossy().to_string(),
+    }))
+}
+
+/// Resolve the Compose project name for a compose file via `docker compose config`
+/// (honors a top-level `name:` or falls back to the directory name).
+#[tauri::command]
+pub async fn compose_project_name(
+    working_dir: String,
+    config_files: Vec<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    let endpoint = current_endpoint(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = Command::new("docker");
+        cmd.arg("compose");
+        for f in &config_files {
+            if !f.is_empty() {
+                cmd.arg("-f").arg(f);
+            }
+        }
+        cmd.arg("config").arg("--format").arg("json");
+        if !working_dir.is_empty() {
+            cmd.current_dir(&working_dir);
+        }
+        cmd.env("DOCKER_HOST", &endpoint);
+
+        let out = cmd.output().map_err(|e| {
+            format!("não foi possível executar `docker compose config` (a CLI do Docker está no PATH?): {e}")
+        })?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        let v: serde_json::Value =
+            serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+        v.get("name")
+            .and_then(|n| n.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| "não foi possível resolver o nome do projeto".to_string())
     })
     .await
     .map_err(|e| e.to_string())?

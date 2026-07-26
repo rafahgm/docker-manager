@@ -80,6 +80,11 @@ export interface StackInfo {
   services: StackService[]
 }
 
+export interface PickedCompose {
+  configFile: string
+  workingDir: string
+}
+
 export interface NetworkListItem {
   id: string
   name: string
@@ -272,10 +277,13 @@ export function useDocker() {
       invoke<string>('compose_up', { project, workingDir, configFiles }),
     composeDown: (project: string, workingDir: string, configFiles: string[]) =>
       invoke<string>('compose_down', { project, workingDir, configFiles }),
-    streamStackLogs: (project: string, onLog: (chunk: LogChunk) => void) => {
+    pickComposeFile: () => invoke<PickedCompose | null>('pick_compose_file'),
+    composeProjectName: (workingDir: string, configFiles: string[]) =>
+      invoke<string>('compose_project_name', { workingDir, configFiles }),
+    streamStackLogs: (projects: string[], onLog: (chunk: LogChunk) => void) => {
       const channel = new Channel<LogChunk>()
       channel.onmessage = onLog
-      return invoke<void>('stream_stack_logs', { project, onLog: channel })
+      return invoke<void>('stream_stack_logs', { projects, onLog: channel })
     },
     stopStackLogs: () => invoke<void>('stop_stack_logs'),
     systemDf: () => invoke<DiskUsage>('system_df'),
