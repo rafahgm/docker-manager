@@ -131,6 +131,11 @@ export interface LogChunk {
   text: string
 }
 
+export interface DockerEvent {
+  action: string
+  id: string
+}
+
 export interface StatSample {
   id: string
   cpuPct: number

@@ -88,9 +88,9 @@ Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
 ### Fase 8 — Polimento e paridade final (em andamento)
 - [x] Multi-contexto / múltiplas conexões (trocar entre WSL, remoto, rootless).
 - [x] Tema claro/escuro, persistência de config (conexões + endpoint em localStorage).
-- [ ] Atalhos de teclado.
+- [x] Atalhos de teclado.
 - [x] Prune global / limpeza de disco.
-- [ ] Notificações, tray icon, auto-update.
+- [x] Notificações, tray icon (auto-update fora do escopo por ora).
 - [x] Reconexão automática e tratamento robusto de erros.
 
 ---

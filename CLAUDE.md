@@ -173,8 +173,12 @@ ROADMAP.md      # plano de fases do projeto
 - [x] Reconexão automática: health check a cada 5s (`checkHealth`), estado
       `connected|reconnecting|disconnected` com alerta; ao recuperar, refaz refresh +
       watchers
-- [ ] Tray icon + notificações + auto-update (plugins Tauri)
-- [ ] Atalhos de teclado
+- [x] Tray icon (feature `tray-icon`): menu Mostrar/Sair + clique esquerdo mostra a
+      janela (`src-tauri/src/lib.rs`)
+- [x] Notificações desktop (`tauri-plugin-notification` + `notification:default`):
+      conexão perdida/reconectada e container `die`
+- [x] Atalhos de teclado (`r` atualizar, `1-5` trocar de aba, `t` tema)
+- [ ] Auto-update (fora do escopo por ora — depende de servidor de release + assinatura)
 - [ ] Validar contra um daemon Docker real
 
 ## Conexão Windows→WSL (TCP)

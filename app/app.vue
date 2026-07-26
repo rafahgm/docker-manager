@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { h, resolveComponent } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
 import type { Column } from '@tanstack/vue-table'
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { ContainerAction, ContainerDetails, ContainerInfo, DiskUsage, EngineInfo, LogChunk, StatSample } from './composables/useDocker'
+import type { ContainerAction, ContainerDetails, ContainerInfo, DiskUsage, DockerEvent, EngineInfo, LogChunk, StatSample } from './composables/useDocker'
 
 const docker = useDocker()
 const toast = useToast()
@@ -13,6 +14,25 @@ const engine = ref<EngineInfo | null>(null)
 const containers = ref<ContainerInfo[]>([])
 const error = ref('')
 const loading = ref(false)
+
+// --- Notificações desktop ---
+let notifyEnabled = false
+async function initNotifications() {
+  try {
+    notifyEnabled = await isPermissionGranted()
+    if (!notifyEnabled) notifyEnabled = (await requestPermission()) === 'granted'
+  } catch {
+    notifyEnabled = false
+  }
+}
+function notify(title: string, body?: string) {
+  if (!notifyEnabled) return
+  try {
+    sendNotification({ title, body })
+  } catch {
+    /* ignore */
+  }
+}
 
 // --- Saúde da conexão + reconexão automática ---
 const health = ref<'connected' | 'reconnecting' | 'disconnected'>('disconnected')
@@ -26,10 +46,12 @@ async function checkHealth() {
       // Recovered: refresh data and re-establish the event/stats watchers.
       health.value = 'connected'
       error.value = ''
+      notify('Docker reconectado', endpoint.value)
       await refresh()
       await startWatching()
     }
   } catch {
+    if (health.value === 'connected') notify('Conexão com o Docker perdida', endpoint.value)
     health.value = 'reconnecting'
   }
 }
@@ -42,6 +64,28 @@ function startHealthMonitor() {
 const colorMode = useColorMode()
 function toggleTheme() {
   colorMode.preference = colorMode.value === 'dark' ? 'light' : 'dark'
+}
+
+// --- Atalhos de teclado ---
+// r: atualizar · 1-5: trocar de aba · t: tema. Ignorados ao digitar em campos.
+function onKeydown(e: KeyboardEvent) {
+  const t = e.target as HTMLElement | null
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  if (e.metaKey || e.ctrlKey || e.altKey) return
+  if (e.key === 't') {
+    toggleTheme()
+    return
+  }
+  if (!engine.value) return
+  const tabByKey: Record<string, string> = {
+    '1': 'containers',
+    '2': 'images',
+    '3': 'volumes',
+    '4': 'networks',
+    '5': 'stacks',
+  }
+  if (e.key === 'r') refresh()
+  else if (tabByKey[e.key]) activeTab.value = tabByKey[e.key]!
 }
 
 // --- Conexões salvas (multi-contexto) ---
@@ -105,6 +149,8 @@ function removeConnection() {
 
 onMounted(async () => {
   loadConnections()
+  initNotifications()
+  window.addEventListener('keydown', onKeydown)
   if (!endpoint.value) {
     try {
       endpoint.value = await docker.getEndpoint()
@@ -219,7 +265,10 @@ function scheduleRefresh() {
 async function startWatching() {
   await docker.watchEvents()
   if (!unlisten) {
-    unlisten = await listen('docker-event', () => scheduleRefresh())
+    unlisten = await listen<DockerEvent>('docker-event', (e) => {
+      scheduleRefresh()
+      if (e.payload.action === 'die') notify('Container parou', e.payload.id.slice(0, 12))
+    })
   }
   if (!unlistenStats) {
     unlistenStats = await listen<StatSample>('stats-event', (e) => onStat(e.payload))
@@ -232,6 +281,7 @@ onBeforeUnmount(() => {
   unlistenStats?.()
   if (refreshTimer) clearTimeout(refreshTimer)
   if (healthTimer) clearInterval(healthTimer)
+  window.removeEventListener('keydown', onKeydown)
   stopCurrentLogs()
 })
 
