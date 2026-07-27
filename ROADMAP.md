@@ -1,104 +1,145 @@
-# Docker Manager — Roadmap
+# Docker Manager — Roadmap (app nativo Windows)
 
-App GUI para gerenciar Docker / Docker Compose com paridade de funcionalidades
-com o Docker Desktop. Multiplataforma: **Linux** (nativo e rootless) e **Windows**
-(conectando ao Docker no WSL via TCP).
+App para gerenciar Docker / Docker Compose com paridade de funcionalidades com o
+Docker Desktop, **nativo do Windows**: WinUI 3 dirigido por Rust, sem WebView e
+sem runtime JavaScript.
 
-Stack: **Tauri 2 (Rust)** + **Nuxt 3 (Vue)**.
+Stack: **Rust + [`windows-reactor`](https://github.com/microsoft/windows-rs/blob/master/docs/crates/windows-reactor.md)**
+(UI declarativa sobre WinUI 3) + **`windows-canvas`** (2D sobre Direct2D /
+DirectWrite / D3D11) + **`bollard`** (Docker Engine API).
 
-## Decisões iniciais
-- **Scaffolding:** remover o projeto Flutter existente e recomeçar com Tauri + Nuxt.
-- **Conexão Windows→WSL:** TCP simples (`tcp://localhost:2375`, sem TLS) no MVP,
-  **habilitado pelo usuário** (Docker Desktop ou `dockerd -H`); o app instrui como
-  fazer, sem alterar o WSL. Evoluir para socket relay (`npiperelay` + `socat`) numa
-  fase posterior por segurança.
-- **Foco inicial:** gerenciamento de containers.
+## Por que migrar (e o que se perde)
+
+A versão anterior era **Tauri 2 + Nuxt 4**, com as Fases 0–8 implementadas e
+validadas contra um daemon real. Ela está preservada em [`legacy/`](legacy/) e no
+histórico da branch `main`.
+
+- **Ganha:** UI nativa (controles, Mica, tema e acessibilidade do sistema), sem
+  WebView2 nem bundle JS; binário único; gráficos 2D em Direct2D em vez de SVG;
+  uma linguagem só no projeto.
+- **Perde:** **suporte a Linux**. `windows-reactor` é WinUI 3, logo Windows-only.
+  A camada Docker (`bollard`) continua portável — quem quiser Linux usa a branch
+  `main`.
+- **Custo:** as funcionalidades das Fases 1–8 precisam ser reimplementadas na UI
+  nativa. A lógica de Docker **não** — `reference/docker.rs` já é a camada da
+  versão Tauri com as amarras de UI removidas (funções async puras, streaming por
+  `tokio::sync::mpsc` em vez de `tauri::ipc::Channel`).
 
 ## Arquitetura de base
 
-### Backend (Rust / Tauri core)
-- Docker Engine API via crate [`bollard`](https://crates.io/crates/bollard).
-- Camada de **conexão abstrata** que resolve o endpoint conforme o ambiente:
-  - Linux nativo: unix socket `/var/run/docker.sock`
-  - Linux rootless: `$XDG_RUNTIME_DIR/docker.sock` (ex.: `/run/user/1000/docker.sock`)
-  - Windows → WSL: TCP `tcp://localhost:2375`
-- **Tauri commands** como fronteira RPC; operações de longa duração (logs, stats,
-  events, exec) via streaming com `tauri::ipc::Channel` / eventos.
+### UI (windows-reactor)
+- Uma função `Fn(&mut RenderCx) -> Element` por tela; estado em hooks
+  (`use_state`, `use_ref`, `use_memo`, `use_effect`, `use_resource`).
+- ~60 controles WinUI disponíveis (`list_view`, `navigation_view`, `tab_view`,
+  `content_dialog`, `info_bar`, `command_bar`, …).
+- Uma janela primária (`App`) e janelas secundárias sob demanda (`ReactorWindow`),
+  todas na mesma thread STA.
 
-### Frontend (Nuxt 3)
-- Modo SPA (`ssr: false`); assets servidos pelo Tauri (sem servidor Node em runtime).
-- Pinia para estado; composable `useDocker` encapsulando os `invoke()`.
-- UI: **@nuxt/ui v4** (Tailwind v4); ícones lucide com bundle local.
+### Threading (o ponto crítico do port)
+- WinUI é STA: **toda** a UI roda numa thread só.
+- I/O do Docker roda num runtime tokio em thread separada.
+- O retorno para a UI é `cx.use_async_state()` → `AsyncSetState::call()`, que
+  marshala a escrita de estado + o rerender para a thread de UI. Para casos fora
+  de um hook, `cx.use_ui_marshaller()`.
+- Streaming (logs, stats, events, exec) = task tokio que empurra num `mpsc` e
+  aplica no estado pelo marshaller — o equivalente ao `tauri::ipc::Channel` antigo.
 
-> Prioridade na Fase 1: abstração de conexão limpa — rootless e WSL-via-TCP só
-> diferem no endpoint. O resto do app não deve saber onde o Docker está.
+### Gráficos (windows-canvas)
+- `animated_canvas(draw)` para conteúdo que anima por frame (pulsos, indicadores).
+- `CanvasSwapChain` para conteúdo que só muda quando o dado muda — é o alvo dos
+  sparklines de CPU/memória (fica ocioso entre amostras).
+- `CanvasImageSource` para conteúdo estático redesenhado sob demanda.
+
+### Deploy
+- **Self-contained** (`windows_reactor_setup::as_self_contained()` no `build.rs`):
+  o runtime do Windows App SDK é baixado no build e distribuído junto do `.exe`.
+  Não exige instalação na máquina do usuário e dispensa `bootstrap()`.
 
 ---
 
 ## Fases
 
-### Fase 0 — Fundação do projeto
-- **Pré-requisito: instalar Rust/Cargo** (não está instalado nesta máquina).
-- Remover scaffolding Flutter; iniciar Tauri 2 + Nuxt 3.
-- Nuxt como SPA, integrado a `tauri dev` / `tauri build`.
-- CI básico (build Windows + Linux).
-- ✅ Entregável: janela abre, frontend chama um comando Rust de teste (`ping`).
+### Fase 0 — Fundação do projeto nativo ✅
+- [x] Branch `feat/native-winui`; stack Tauri + Nuxt movida para `legacy/`.
+- [x] Crate `docker-manager` na raiz: `Cargo.toml` (deps git pinadas em `rev`,
+      edition 2024), `build.rs` self-contained, `src/main.rs`, `src/ui.rs`.
+- [x] Janela WinUI 3 abrindo com backdrop Mica e título.
+- [x] Superfície `windows-canvas` animada dentro da árvore reactor (valida
+      Direct2D + o harness `SwapChainPanel`).
+- [x] Ponte thread de trabalho → UI validada com um probe TCP no endpoint
+      (`use_async_state` + `std::thread`), sem bollard ainda.
+- [x] `cargo run` sobe o processo com a janela "Docker Manager" e 28 DLLs do App
+      SDK ao lado do `.exe`.
+- [ ] Conferência visual (Mica, canvas, layout) pelo usuário.
+- [ ] CI de build (Windows).
+- ✅ Entregável: `cargo run` abre a janela nativa e o botão "Testar conexão"
+  responde a partir de outra thread.
 
-### Fase 1 — Conexão e listagem de containers (MVP)
-- Módulo de conexão Rust com detecção/config de endpoint (socket nativo, rootless, TCP-WSL).
-- Tela de configuração de conexão + teste + versão do engine (`/version`, `/info`).
-- Listar containers (running + stopped): nome, imagem, status, portas, uptime.
-- Indicador de saúde da conexão (conectado/desconectado/reconexão).
-- ✅ Entregável: lista funcionando em Linux nativo, rootless e Windows→WSL.
+### Fase 1 — Camada Docker + conexão + listagem
+- Portar `reference/docker.rs` para `src/docker/` (bollard + runtime tokio próprio).
+- Resolução de endpoint: TCP (`tcp://localhost:2375`, Docker no WSL) e npipe;
+  o socket unix some junto com o alvo Linux.
+- Tela de conexão: endpoint, teste, versão do engine, indicador de saúde.
+- `list_containers` num `list_view`: nome, imagem, status, portas, uptime.
+- ✅ Entregável: lista de containers de um daemon real na UI nativa.
 
-### Fase 2 — Ações de ciclo de vida do container ✅ (validada em daemon real)
-- [x] Start / Stop / Restart / Pause / Unpause / Kill / Remove.
-- [x] Confirmações para ações destrutivas (kill/remove); erros claros via toasts.
-- [x] Atualização reativa via Docker events (stream `/events`), não polling.
-- [x] Busca/filtro (nome/imagem, estado) e ordenação por coluna.
-- ✅ Entregável: gerenciamento completo de estado, lista atualiza sozinha.
+### Fase 2 — Ciclo de vida do container
+- Start / Stop / Restart / Pause / Unpause / Kill / Remove por linha
+  (`command_bar` ou flyout de menu), com `content_dialog` nas destrutivas.
+- Stream de `/events` alimentando o estado pelo marshaller (sem polling).
+- Busca, filtro por estado e ordenação.
+- ✅ Entregável: lista que se atualiza sozinha + ações completas.
 
-### Fase 3 — Detalhes, logs e terminal (exec) ✅ (validada em daemon real)
-- [x] Painel de detalhes: inspect (env, mounts, networks, portas, labels, restart policy).
-- [x] Logs em streaming (follow, timestamps, busca, limpar, download).
-- [x] Terminal interativo (exec) com xterm.js, com resize do PTY (`resize_exec`).
-- ✅ Entregável: paridade com logs/terminal do Docker Desktop.
+### Fase 3 — Detalhes, logs e terminal
+- Painel de detalhes (inspect curado: env, mounts, networks, portas, labels).
+- Logs em streaming com follow, timestamps, busca, limpar e salvar em arquivo.
+- **Terminal (exec):** o xterm.js não vem junto. Decidir na fase:
+  (a) emulador próprio desenhado com `windows-canvas` (controle total, mais
+  trabalho), ou (b) hospedar um `WebView2` só para o terminal via
+  `windows-webview` (reaproveita xterm.js, mas reintroduz o WebView).
+- ✅ Entregável: paridade de logs; terminal conforme a decisão acima.
 
-### Fase 4 — Métricas e monitoramento — implementada; falta validar em daemon real
-- [x] Stats em tempo real (`/stats`): CPU %, memória, rede, disk I/O.
-- [x] Sparklines na lista + cards de recursos no painel.
+### Fase 4 — Métricas e monitoramento
+- `/stats` por container running: CPU %, memória, rede, block I/O.
+- Sparklines em `CanvasSwapChain` na lista + cards de recursos no painel.
 - ✅ Entregável: dashboard de recursos por container.
 
-### Fase 5 — Imagens ✅ (validada em daemon real)
-- [x] Listar, pesquisar (Docker Hub), pull, remover, prune, histórico/camadas, tags.
-- [x] Run container a partir de imagem (portas, volumes, env, network, restart policy).
-- ✅ Entregável: criar containers pela UI.
+### Fase 5 — Imagens
+- Listar, pesquisar no Hub, pull (com progresso), remover, prune, histórico, tag.
+- Criar container a partir de imagem (portas, volumes, env, network, restart).
 
-### Fase 6 — Volumes e Networks ✅ (validada em daemon real)
-- [x] Volumes: listar, criar, inspecionar, remover, prune, ver containers usando.
-- [x] Networks: listar, criar, inspecionar, conectar/desconectar, remover, prune.
+### Fase 6 — Volumes e Networks
+- Volumes: listar, criar, inspecionar, remover, prune, containers em uso.
+- Networks: listar, criar, inspecionar, conectar/desconectar, remover, prune.
 
-### Fase 7 — Docker Compose ✅ (validada em daemon real)
-- [x] Detectar stacks pela label `com.docker.compose.project`.
-- [x] Up / down (CLI `docker compose`) e start / stop / restart por stack (bollard).
-- [x] Logs agregados; status por serviço.
-- ✅ Entregável: gerenciamento de stacks Compose.
-  - Nota: up/down exigem a CLI do Docker (plugin compose) no PATH.
+### Fase 7 — Docker Compose
+- Stacks pela label `com.docker.compose.project`; up/down via CLI `docker compose`,
+  start/stop/restart via bollard; logs agregados; status por serviço.
+- Grupos de projetos (orquestração multi-projeto com ordem de dependência), hoje
+  persistidos em `localStorage` — passam a arquivo de configuração local.
 
-### Fase 8 — Polimento e paridade final (em andamento)
-- [x] Multi-contexto / múltiplas conexões (trocar entre WSL, remoto, rootless).
-- [x] Tema claro/escuro, persistência de config (conexões + endpoint em localStorage).
-- [x] Atalhos de teclado.
-- [x] Prune global / limpeza de disco.
-- [x] Notificações, tray icon (auto-update fora do escopo por ora).
-- [x] Reconexão automática e tratamento robusto de erros.
+### Fase 8 — Polimento e paridade final
+- Multi-contexto (conexões salvas) e persistência de config em disco.
+- Tema claro/escuro seguindo o sistema (`use_color_scheme`), atalhos de teclado.
+- Prune global / limpeza de disco.
+- Tray icon e notificações (via `windows-rs` direto: `Shell_NotifyIcon` /
+  `ToastNotification`).
+- Reconexão automática e tratamento robusto de erros.
 
 ---
 
 ## Riscos / atenção
-1. **WSL TCP sem TLS** expõe o daemon sem autenticação — o usuário habilita
-   manualmente (a UI avisa); migrar para socket relay (`npiperelay` + `socat`) no
-   futuro. A automação via `socat` no WSL foi tentada e removida por ser frágil.
-2. **Rootless** tem limitações (rede/portas privilegiadas) — UI deve degradar bem.
-3. **Streaming** (logs/stats/exec) é o ponto técnico mais delicado no bridge
-   Rust↔Nuxt; prototipar com cuidado na Fase 3.
+
+1. **`windows-reactor` é experimental e não está no crates.io.** As deps são git
+   pinadas num `rev`; a API pode mudar entre commits. Atualizar é uma ação
+   deliberada (trocar o `rev`), nunca automática.
+2. **Terminal interativo** é o maior buraco de paridade — é a única peça sem
+   equivalente direto na stack nativa (ver Fase 3).
+3. **Windows-only** por decisão de stack; Linux fica na branch `main`.
+4. **TCP sem TLS** (`tcp://localhost:2375`) não tem autenticação — qualquer
+   processo local alcança o daemon. Exposição é habilitada pelo usuário; a UI
+   avisa e recomenda `127.0.0.1`.
+5. **Primeiro build precisa de rede:** o `build.rs` baixa o runtime do Windows
+   App SDK (nuget) e o git dep clona o `microsoft/windows-rs` inteiro.
+6. **Panics não podem desenrolar** através dos frames C++ do WinUI. O reactor
+   captura nas fronteiras que controla; o perfil release usa `panic = "abort"`.

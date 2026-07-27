@@ -1,0 +1,31 @@
+[package]
+name = "docker-manager"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Gerenciador de Docker / Docker Compose nativo para Windows (WinUI 3)"
+publish = false
+
+# A stack Tauri + Nuxt vive em legacy/ e tem o próprio Cargo.toml.
+[workspace]
+exclude = ["legacy"]
+
+# windows-reactor / windows-canvas ainda NÃO estão publicados no crates.io
+# (os nomes de lá são placeholders 0.0.0), então a dependência é via git,
+# pinada num commit conhecido. Para atualizar: trocar os três `rev` e rodar
+# `cargo update`.
+[dependencies]
+windows-reactor = { git = "https://github.com/microsoft/windows-rs", rev = "fc22d1bcdac3fd76e1fa738f79c00c2e39c7a5c5", features = [
+    "canvas",
+] }
+windows-canvas = { git = "https://github.com/microsoft/windows-rs", rev = "fc22d1bcdac3fd76e1fa738f79c00c2e39c7a5c5" }
+
+[build-dependencies]
+windows-reactor-setup = { git = "https://github.com/microsoft/windows-rs", rev = "fc22d1bcdac3fd76e1fa738f79c00c2e39c7a5c5" }
+
+[profile.release]
+# Um panic não pode desenrolar através dos frames C++ do WinUI (UB). O reactor
+# captura panics nas fronteiras que controla; para os que escapam, abortar.
+panic = "abort"
+lto = true
+strip = true

@@ -1,4 +1,8 @@
-# Nuxt dev/build outputs
+# Rust / Cargo
+/target
+legacy/src-tauri/target
+
+# Nuxt dev/build outputs (stack legada em legacy/)
 .output
 .data
 .nuxt

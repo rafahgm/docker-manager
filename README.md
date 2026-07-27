@@ -1,75 +1,46 @@
-# Nuxt Minimal Starter
+# Docker Manager
 
-Look at the [Nuxt documentation](https://nuxt.com/docs/getting-started/introduction) to learn more.
+Gerenciador de Docker / Docker Compose **nativo do Windows** — WinUI 3 dirigido
+por Rust, sem WebView e sem runtime JavaScript. Objetivo: paridade de
+funcionalidades com o Docker Desktop.
 
-## Setup
+- UI: [`windows-reactor`](https://github.com/microsoft/windows-rs/blob/master/docs/crates/windows-reactor.md) (declarativa, sobre WinUI 3)
+- 2D: [`windows-canvas`](https://github.com/microsoft/windows-rs/blob/master/docs/crates/windows-canvas.md) (Direct2D / DirectWrite / D3D11)
+- Docker: [`bollard`](https://crates.io/crates/bollard) (Docker Engine API)
 
-Make sure to install dependencies:
+O plano em fases está em [ROADMAP.md](ROADMAP.md).
 
-```bash
-# npm
-npm install
+> A versão anterior (Tauri 2 + Nuxt 4, multiplataforma) está preservada em
+> [`legacy/`](legacy/) e na branch `main`.
 
-# pnpm
-pnpm install
+## Requisitos
 
-# yarn
-yarn install
+- Windows 10 1809+ / Windows 11
+- Rust **1.95+** com o toolchain **MSVC** (`x86_64-pc-windows-msvc`)
+- Rede na primeira compilação: o `build.rs` baixa o runtime do Windows App SDK e
+  o Cargo clona o repositório `microsoft/windows-rs` (as deps ainda não estão no
+  crates.io)
 
-# bun
-bun install
-```
-
-## Development Server
-
-Start the development server on `http://localhost:3000`:
-
-```bash
-# npm
-npm run dev
-
-# pnpm
-pnpm dev
-
-# yarn
-yarn dev
-
-# bun
-bun run dev
-```
-
-## Production
-
-Build the application for production:
+## Rodando
 
 ```bash
-# npm
-npm run build
-
-# pnpm
-pnpm build
-
-# yarn
-yarn build
-
-# bun
-bun run build
+cargo run              # compila e abre a janela
+cargo build --release  # binário otimizado em target/release
 ```
 
-Locally preview production build:
+O deploy é **self-contained**: o runtime do Windows App SDK é copiado para junto
+do `.exe`, então a máquina de destino não precisa instalar nada.
 
-```bash
-# npm
-npm run preview
+## Conectando ao Docker
 
-# pnpm
-pnpm preview
+No Windows o app fala com o daemon do WSL por TCP em `tcp://localhost:2375`. A
+exposição TCP é **habilitada pelo usuário**:
 
-# yarn
-yarn preview
+- **Docker Desktop:** Settings → General → "Expose daemon on tcp://localhost:2375
+  without TLS" → Apply & Restart.
+- **Docker Engine no WSL (sem Desktop):** drop-in systemd em
+  `/etc/systemd/system/docker.service.d/override.conf` adicionando
+  `-H tcp://127.0.0.1:2375` ao `ExecStart`, seguido de `daemon-reload` + restart.
 
-# bun
-bun run preview
-```
-
-Check out the [deployment documentation](https://nuxt.com/docs/getting-started/deployment) for more information.
+> TCP sem TLS não tem autenticação — qualquer processo local alcança o daemon.
+> Prefira `127.0.0.1` a `0.0.0.0`.
