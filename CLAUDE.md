@@ -96,8 +96,11 @@ ROADMAP.md      # plano de fases
 - [x] Superfície `animated_canvas` dentro da árvore reactor (valida Direct2D)
 - [x] Ponte thread de trabalho → UI: probe TCP do endpoint em `std::thread` com
       retorno por `use_async_state`
-- [ ] Conferência visual da janela pelo usuário
-- [ ] CI de build (Windows)
+- [x] Conferência visual da janela pelo usuário
+- [x] CI em `.github/workflows/ci.yml` (`windows-latest`): fmt, clippy `-D
+      warnings`, build e test por push/PR; job `package` só em tag `v*` ou
+      disparo manual. **CI verde é pré-requisito de commit:** rode
+      `cargo fmt && cargo clippy --all-targets -- -D warnings` antes de fechar
 
 ### Próxima — Fase 1: camada Docker + conexão + listagem
 Ver ROADMAP.md.

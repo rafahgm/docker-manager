@@ -69,9 +69,10 @@ histórico da branch `main`.
 - [x] Ponte thread de trabalho → UI validada com um probe TCP no endpoint
       (`use_async_state` + `std::thread`), sem bollard ainda.
 - [x] `cargo run` sobe o processo com a janela "Docker Manager" e 28 DLLs do App
-      SDK ao lado do `.exe`.
-- [ ] Conferência visual (Mica, canvas, layout) pelo usuário.
-- [ ] CI de build (Windows).
+      SDK ao lado do `.exe`; conferido visualmente.
+- [x] CI (GitHub Actions, `windows-latest`): `fmt --check`, `clippy -D warnings`,
+      `build` e `test` a cada push/PR; job `package` (release + artefato zipado
+      do pacote self-contained) em tag `v*` ou disparo manual.
 - ✅ Entregável: `cargo run` abre a janela nativa e o botão "Testar conexão"
   responde a partir de outra thread.
 

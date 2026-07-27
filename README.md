@@ -1,5 +1,7 @@
 # Docker Manager
 
+[![CI](https://github.com/rafahgm/docker-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/rafahgm/docker-manager/actions/workflows/ci.yml)
+
 Gerenciador de Docker / Docker Compose **nativo do Windows** — WinUI 3 dirigido
 por Rust, sem WebView e sem runtime JavaScript. Objetivo: paridade de
 funcionalidades com o Docker Desktop.
@@ -29,7 +31,12 @@ cargo build --release  # binário otimizado em target/release
 ```
 
 O deploy é **self-contained**: o runtime do Windows App SDK é copiado para junto
-do `.exe`, então a máquina de destino não precisa instalar nada.
+do `.exe`, então a máquina de destino não precisa instalar nada. O pacote
+distribuível é o `.exe` **mais** as DLLs, os `.pri` e as pastas de idioma que
+ficam ao lado dele — o executável sozinho não roda.
+
+Para gerar o pacote pelo CI: push de uma tag `v*` (ou "Run workflow" manual na
+aba Actions) produz o artefato `docker-manager-windows-x64`.
 
 ## Conectando ao Docker
 

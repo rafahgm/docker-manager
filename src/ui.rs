@@ -137,10 +137,7 @@ fn pulse_canvas(frame: HookRef<u64>, status: HookRef<u8>) -> Element {
         for i in 0..3 {
             let phase = (t + i as f32 * 0.6) % 3.0 / 3.0;
             brush.set_color(ColorF::new(color.r, color.g, color.b, 0.35 * (1.0 - phase)));
-            ctx.fill_ellipse(
-                &Ellipse::circle(center, base * (0.6 + phase * 1.4)),
-                &brush,
-            );
+            ctx.fill_ellipse(&Ellipse::circle(center, base * (0.6 + phase * 1.4)), &brush);
         }
 
         brush.set_color(color);

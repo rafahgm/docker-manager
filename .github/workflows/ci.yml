@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check:
+    name: Build e lint (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A stack nativa exige edition 2024 / rustc >= 1.95 e o toolchain MSVC.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # Guarda ~/.cargo (inclusive o clone git do microsoft/windows-rs, que é
+      # grande) e o target/ — sem isso cada run reclona e recompila tudo.
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatação
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Build
+        run: cargo build --locked
+
+      - name: Testes
+        run: cargo test --locked
+
+  package:
+    name: Pacote self-contained
+    runs-on: windows-latest
+    # Só em tag v* ou quando disparado à mão: o release usa lto e é lento.
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      # O deploy self-contained espalha o runtime do Windows App SDK ao lado do
+      # .exe (DLLs, .pri e ~80 pastas de idioma). Tudo isso vai junto; ficam de
+      # fora apenas os artefatos intermediários do cargo.
+      - name: Montar dist/
+        shell: pwsh
+        run: |
+          $excluir = @('build', 'deps', 'incremental', 'examples', '.fingerprint')
+          New-Item -ItemType Directory dist | Out-Null
+          Get-ChildItem target\release |
+            Where-Object { $excluir -notcontains $_.Name } |
+            Where-Object { $_.Extension -notin @('.d', '.pdb', '.rlib', '.lib', '.exp') } |
+            Copy-Item -Destination dist -Recurse
+          if (-not (Test-Path dist\docker-manager.exe)) { throw "docker-manager.exe não foi produzido" }
+          "$((Get-ChildItem dist -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB) MB em dist/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docker-manager-windows-x64
+          path: dist/
+          if-no-files-found: error
